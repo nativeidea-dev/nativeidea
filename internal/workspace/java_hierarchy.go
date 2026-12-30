@@ -58,6 +58,8 @@ type JavaGutterMarker struct {
 type JavaParsedMethod struct {
 	Name       string
 	ParamCount int
+	ParamTypes []string
+	TypeParams []string
 	Line       int
 	Column     int
 	IsStatic   bool
@@ -76,6 +78,7 @@ type JavaParsedType struct {
 	Line          int
 	Column        int
 	IsAbstract    bool
+	TypeParams    []string
 	Extends       []string
 	Implements    []string
 	Methods       []JavaParsedMethod
@@ -464,20 +467,140 @@ func parseJavaTypeRefList(toks []javaTok, i int) ([]string, int) {
 	return refs, i
 }
 
-// countJavaParams counts parameters inside `(...)`, where toks[openIdx].text == "(".
-func countJavaParams(toks []javaTok, openIdx int) (int, int) {
+// parseJavaTypeParamNames extracts type parameter identifiers from `<T, U extends Foo>`,
+// returning the names and the token index immediately after the closing `>`.
+func parseJavaTypeParamNames(toks []javaTok, openIdx int) ([]string, int) {
+	if openIdx >= len(toks) || toks[openIdx].text != "<" {
+		return nil, openIdx
+	}
+	endIdx := skipJavaAngles(toks, openIdx)
+	if endIdx <= openIdx+1 {
+		return nil, endIdx
+	}
+	var names []string
+	depth := 1
+	expectName := true
+	i := openIdx + 1
+	limit := endIdx - 1
+	for i < limit {
+		t := toks[i]
+		if t.text == "@" && depth == 1 {
+			i = skipJavaAnnotation(toks, i)
+			continue
+		}
+		switch t.text {
+		case "<":
+			depth++
+			i++
+		case ">":
+			depth--
+			i++
+		case ",":
+			if depth == 1 {
+				expectName = true
+			}
+			i++
+		default:
+			if depth == 1 && expectName && t.kind == jTokIdent {
+				names = append(names, t.text)
+				expectName = false
+			}
+			i++
+		}
+	}
+	return names, endIdx
+}
+
+// parseJavaParamType extracts a normalized simple type name (preserving array/varargs dims)
+// from a single formal parameter token slice, e.g. `@NotNull java.util.List<String> x` -> `"List"`,
+// `byte[] buf` or `byte buf[]` -> `"byte[]"`, `String... args` -> `"String[]"`.
+func parseJavaParamType(seg []javaTok) (string, bool) {
+	if len(seg) == 0 {
+		return "", false
+	}
+	// Java 8 receiver parameter (`Outer.this` / `MyClass this`) does not count as a formal parameter.
+	if seg[len(seg)-1].kind == jTokIdent && seg[len(seg)-1].text == "this" {
+		return "", false
+	}
+	i := 0
+	for i < len(seg) {
+		if seg[i].text == "@" {
+			i = skipJavaAnnotation(seg, i)
+			continue
+		}
+		if seg[i].kind == jTokIdent && seg[i].text == "final" {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(seg) || seg[i].kind != jTokIdent {
+		return "", true
+	}
+	baseName := seg[i].text
+	i++
+	for i < len(seg) {
+		if seg[i].text == "." && i+1 < len(seg) && seg[i+1].kind == jTokIdent {
+			baseName = seg[i+1].text
+			i += 2
+			continue
+		}
+		if seg[i].text == "<" {
+			i = skipJavaAngles(seg, i)
+			continue
+		}
+		if seg[i].text == "@" {
+			i = skipJavaAnnotation(seg, i)
+			continue
+		}
+		break
+	}
+	dims := 0
+	for i < len(seg) {
+		if seg[i].text == "@" {
+			i = skipJavaAnnotation(seg, i)
+			continue
+		}
+		if seg[i].text == "[" {
+			dims++
+			i = skipJavaBalanced(seg, i, "[", "]")
+			continue
+		}
+		if seg[i].text == "." && i+2 < len(seg) && seg[i+1].text == "." && seg[i+2].text == "." {
+			dims++
+			i += 3
+			continue
+		}
+		i++
+	}
+	if dims > 0 {
+		baseName += strings.Repeat("[]", dims)
+	}
+	return baseName, true
+}
+
+// parseJavaParams extracts normalized parameter types inside `(...)`, where toks[openIdx].text == "(".
+func parseJavaParams(toks []javaTok, openIdx int) ([]string, int) {
 	if openIdx >= len(toks) || toks[openIdx].text != "(" {
-		return 0, openIdx
+		return nil, openIdx
 	}
 	i := openIdx + 1
 	if i < len(toks) && toks[i].text == ")" {
-		return 0, i + 1
+		return nil, i + 1
 	}
 	parenDepth := 1
 	angleDepth := 0
 	braceDepth := 0
-	commas := 0
-	hasContent := false
+	segStart := i
+	var params []string
+	flushSeg := func(end int) {
+		if end <= segStart {
+			return
+		}
+		if typ, ok := parseJavaParamType(toks[segStart:end]); ok {
+			params = append(params, typ)
+		}
+	}
 	for i < len(toks) && parenDepth > 0 {
 		t := toks[i].text
 		switch t {
@@ -486,15 +609,18 @@ func countJavaParams(toks []javaTok, openIdx int) (int, int) {
 		case ")":
 			parenDepth--
 			if parenDepth == 0 {
-				if !hasContent {
-					return 0, i + 1
-				}
-				return commas + 1, i + 1
+				flushSeg(i)
+				return params, i + 1
 			}
 		case "<":
-			angleDepth++
+			// Only track generic type-argument angle brackets at top-level parameter depth
+			// so comparison operators inside annotation expressions like `@Guard(1 < 2)`
+			// never swallow subsequent parameter commas.
+			if parenDepth == 1 && braceDepth == 0 {
+				angleDepth++
+			}
 		case ">":
-			if angleDepth > 0 {
+			if parenDepth == 1 && braceDepth == 0 && angleDepth > 0 {
 				angleDepth--
 			}
 		case "{":
@@ -505,19 +631,14 @@ func countJavaParams(toks []javaTok, openIdx int) (int, int) {
 			}
 		case ",":
 			if parenDepth == 1 && angleDepth == 0 && braceDepth == 0 {
-				commas++
-			}
-		default:
-			if parenDepth == 1 {
-				hasContent = true
+				flushSeg(i)
+				segStart = i + 1
 			}
 		}
 		i++
 	}
-	if !hasContent {
-		return 0, i
-	}
-	return commas + 1, i
+	flushSeg(i)
+	return params, i
 }
 
 var javaModifiers = map[string]bool{
@@ -540,7 +661,7 @@ var javaNonMethodKeywords = map[string]bool{
 	"if": true, "for": true, "while": true, "switch": true, "catch": true,
 	"synchronized": true, "return": true, "new": true, "throw": true,
 	"assert": true, "super": true, "this": true, "class": true,
-	"interface": true, "enum": true, "record": true,
+	"interface": true, "enum": true,
 }
 
 // ParseJavaHierarchyFile parses package, imports, type declarations, and member methods from Java source.
@@ -714,13 +835,22 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 
 		// Type declaration (`interface`, `class`, `enum`, `record`) at top-level or direct member of an open type
 		atTypeLevel := braceDepth == 0 || (len(stack) > 0 && braceDepth == stack[len(stack)-1].bodyDepth)
-		if atTypeLevel && t.kind == jTokIdent && (t.text == "interface" || t.text == "class" || t.text == "enum" || t.text == "record") {
+		isTypeDecl := atTypeLevel && t.kind == jTokIdent &&
+			(t.text == "interface" || t.text == "class" || t.text == "enum" ||
+				(t.text == "record" && i+2 < n && (toks[i+2].text == "(" || toks[i+2].text == "<")))
+		if isTypeDecl {
 			kind := JavaTypeKind(t.text)
 			if i+1 < n && toks[i+1].kind == jTokIdent {
 				nameTok := toks[i+1]
 				i += 2
+				var typeParams []string
+				if len(stack) > 0 {
+					typeParams = append(typeParams, out.Types[stack[len(stack)-1].idx].TypeParams...)
+				}
 				if i < n && toks[i].text == "<" {
-					i = skipJavaAngles(toks, i)
+					var ownParams []string
+					ownParams, i = parseJavaTypeParamNames(toks, i)
+					typeParams = append(typeParams, ownParams...)
 				}
 				if kind == JavaTypeRecord && i < n && toks[i].text == "(" {
 					i = skipJavaBalanced(toks, i, "(", ")")
@@ -760,6 +890,7 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 					Line:          nameTok.line,
 					Column:        nameTok.col,
 					IsAbstract:    modAbstract || kind == JavaTypeInterface,
+					TypeParams:    typeParams,
 					Extends:       extRefs,
 					Implements:    impRefs,
 				}
@@ -784,8 +915,9 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 			curType := &out.Types[stack[len(stack)-1].idx]
 
 			// Optional method type parameters: `<T extends Foo>`
+			var methTypeParams []string
 			if t.text == "<" {
-				i = skipJavaAngles(toks, i)
+				methTypeParams, i = parseJavaTypeParamNames(toks, i)
 				// Skip any annotations placed between `<T>` and return type
 				for i < n && toks[i].text == "@" {
 					i = skipJavaAnnotation(toks, i)
@@ -794,10 +926,16 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 
 			// Consume return type (or constructor name / field type)
 			if i < n && toks[i].kind == jTokIdent {
+				// Record compact constructor: `public User { ... }` (no parameter list `(`)
+				if curType.Kind == JavaTypeRecord && toks[i].text == curType.Name && i+1 < n && toks[i+1].text == "{" {
+					i = skipJavaBalanced(toks, i+1, "{", "}")
+					resetMods()
+					continue
+				}
 				// First identifier: could be constructor name `Foo(` OR return type `ReturnType methodName(`
 				if i+1 < n && toks[i+1].text == "(" {
 					// Constructor (or invalid method without return type): skip params + throws + body
-					_, nextI := countJavaParams(toks, i+1)
+					_, nextI := parseJavaParams(toks, i+1)
 					i = nextI
 					for i < n && toks[i].text != "{" && toks[i].text != ";" && toks[i].text != "}" {
 						i++
@@ -814,7 +952,7 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 				// Consume qualified return type, optional generics `<...>`, and array brackets `[]`
 				i++
 				for i < n {
-					if toks[i].text == "." && i+1 < n && toks[i+1].kind == jTokIdent {
+					if toks[i].text == "." && i+1 < len(toks) && toks[i+1].kind == jTokIdent {
 						i += 2
 						continue
 					}
@@ -836,7 +974,7 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 				// Check if next token is methodName followed by `(`
 				if i+1 < n && toks[i].kind == jTokIdent && toks[i+1].text == "(" {
 					nameTok := toks[i]
-					paramCount, nextI := countJavaParams(toks, i+1)
+					paramTypes, nextI := parseJavaParams(toks, i+1)
 					i = nextI
 					// Handle trailing array dims on return type (`int foo()[]`) and `throws ...`
 					for i < n && toks[i].text != "{" && toks[i].text != ";" && toks[i].text != "}" {
@@ -852,7 +990,9 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 						isAbs := modAbstract || (curType.Kind == JavaTypeInterface && !modDefault && !hasBody)
 						curType.Methods = append(curType.Methods, JavaParsedMethod{
 							Name:       nameTok.text,
-							ParamCount: paramCount,
+							ParamCount: len(paramTypes),
+							ParamTypes: paramTypes,
+							TypeParams: methTypeParams,
 							Line:       nameTok.line,
 							Column:     nameTok.col,
 							IsStatic:   modStatic,
@@ -922,7 +1062,7 @@ func BuildJavaHierarchyModel(files []JavaParsedFile) *JavaHierarchyModel {
 		}
 	}
 
-	resolveRef := func(pf *JavaParsedFile, ref string) []int {
+	resolveRef := func(pf *JavaParsedFile, typ *JavaParsedType, ref string) []int {
 		ref = strings.TrimSpace(ref)
 		if ref == "" {
 			return nil
@@ -931,39 +1071,70 @@ func BuildJavaHierarchyModel(files []JavaParsedFile) *JavaHierarchyModel {
 		if ids := model.byFQN[ref]; len(ids) > 0 {
 			return ids
 		}
-		// 2. Explicit import match (including nested Outer.Inner via `import pkg.Outer;`)
-		if fqn, ok := pf.Imports[ref]; ok {
-			if ids := model.byFQN[fqn]; len(ids) > 0 {
-				return ids
+		// 2. Enclosing outer-type FQN chain match (e.g. `Callback` or `OuterA.Callback` inside `OuterA` / `OuterA.Impl`)
+		if typ != nil && typ.QualifiedName != "" {
+			pkgPrefix := ""
+			if typ.Package != "" {
+				pkgPrefix = typ.Package + "."
 			}
+			refHead, refRest, hasDot := strings.Cut(ref, ".")
+			cur := typ.QualifiedName
+			for {
+				if ids := model.byFQN[cur+"."+ref]; len(ids) > 0 {
+					return ids
+				}
+				if hasDot {
+					curSimple := cur
+					if dot := strings.LastIndexByte(cur, '.'); dot >= 0 {
+						curSimple = cur[dot+1:]
+					}
+					if curSimple == refHead {
+						if ids := model.byFQN[cur+"."+refRest]; len(ids) > 0 {
+							return ids
+						}
+					}
+				}
+				dot := strings.LastIndexByte(cur, '.')
+				if dot < 0 {
+					break
+				}
+				parent := cur[:dot]
+				if pkgPrefix != "" && len(parent) < len(pkgPrefix) {
+					break
+				}
+				cur = parent
+			}
+		}
+		// 3. Explicit single-type import match (including nested Outer.Inner via `import pkg.Outer;`).
+		// If an explicit import binds the referenced name to an external/JDK type absent from
+		// the workspace (e.g. `import java.io.Closeable`), return nil instead of falling through
+		// to an unrelated workspace type with the same simple name.
+		if fqn, ok := pf.Imports[ref]; ok {
+			return model.byFQN[fqn]
 		}
 		if dot := strings.IndexByte(ref, '.'); dot > 0 {
 			head, rest := ref[:dot], ref[dot+1:]
 			if fqn, ok := pf.Imports[head]; ok {
-				if ids := model.byFQN[fqn+"."+rest]; len(ids) > 0 {
-					return ids
-				}
+				return model.byFQN[fqn+"."+rest]
 			}
 		}
-		// 3. Same-package match
+		// 4. Same-package match
 		if pf.Package != "" {
 			if ids := model.byFQN[pf.Package+"."+ref]; len(ids) > 0 {
 				return ids
 			}
 		}
-		// 4. Wildcard import match
+		// 5. Wildcard import match
 		for _, wpkg := range pf.Wildcards {
 			if ids := model.byFQN[wpkg+"."+ref]; len(ids) > 0 {
 				return ids
 			}
 		}
-		// 5. Unique simple-name match fallback
-		simple := ref
-		if dot := strings.LastIndexByte(ref, '.'); dot >= 0 {
-			simple = ref[dot+1:]
-		}
-		if ids := model.bySimple[simple]; len(ids) == 1 {
-			return ids
+		// 6. Unique simple-name match fallback (unqualified names only so dotted external FQNs never false-match)
+		if !strings.Contains(ref, ".") {
+			if ids := model.bySimple[ref]; len(ids) == 1 {
+				return ids
+			}
 		}
 		return nil
 	}
@@ -984,12 +1155,12 @@ func BuildJavaHierarchyModel(files []JavaParsedFile) *JavaHierarchyModel {
 		typ := &model.types[idx]
 		pf := typeFile[idx]
 		for _, ref := range typ.Extends {
-			for _, supIdx := range resolveRef(pf, ref) {
+			for _, supIdx := range resolveRef(pf, typ, ref) {
 				addEdge(idx, supIdx)
 			}
 		}
 		for _, ref := range typ.Implements {
-			for _, supIdx := range resolveRef(pf, ref) {
+			for _, supIdx := range resolveRef(pf, typ, ref) {
 				addEdge(idx, supIdx)
 			}
 		}
@@ -1032,6 +1203,58 @@ func sortJavaTargets(targets []JavaNavigationTarget) []JavaNavigationTarget {
 		)
 	})
 	return slices.Compact(targets)
+}
+
+func splitJavaArrayDims(typeName string) (string, int) {
+	dims := 0
+	for strings.HasSuffix(typeName, "[]") {
+		typeName = strings.TrimSuffix(typeName, "[]")
+		dims++
+	}
+	return typeName, dims
+}
+
+func isJavaTypeParam(typ *JavaParsedType, meth JavaParsedMethod, name string) bool {
+	if name == "" {
+		return false
+	}
+	if slices.Contains(meth.TypeParams, name) {
+		return true
+	}
+	if typ != nil && slices.Contains(typ.TypeParams, name) {
+		return true
+	}
+	return false
+}
+
+// javaMethodsMatch reports whether two Java methods have compatible override/implementation
+// signatures using normalized parameter types (with generic type-parameter compatibility).
+func javaMethodsMatch(aType *JavaParsedType, a JavaParsedMethod, bType *JavaParsedType, b JavaParsedMethod) bool {
+	if a.Name != b.Name || a.ParamCount != b.ParamCount {
+		return false
+	}
+	if a.ParamCount == 0 {
+		return true
+	}
+	if len(a.ParamTypes) != a.ParamCount || len(b.ParamTypes) != b.ParamCount {
+		return true
+	}
+	for i := 0; i < a.ParamCount; i++ {
+		pa, pb := a.ParamTypes[i], b.ParamTypes[i]
+		if pa == "" || pb == "" || pa == pb {
+			continue
+		}
+		baseA, dimsA := splitJavaArrayDims(pa)
+		baseB, dimsB := splitJavaArrayDims(pb)
+		if isJavaTypeParam(aType, a, baseA) && dimsB >= dimsA {
+			continue
+		}
+		if isJavaTypeParam(bType, b, baseB) && dimsA >= dimsB {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // GutterMarkersForFile computes all Java implementation and overriding gutter icons for relPath.
@@ -1106,7 +1329,7 @@ func (m *JavaHierarchyModel) GutterMarkersForFile(relPath string) []JavaGutterMa
 				for _, subIdx := range allSubs {
 					sub := &m.types[subIdx]
 					for _, sm := range sub.Methods {
-						if sm.Name == meth.Name && sm.ParamCount == meth.ParamCount {
+						if javaMethodsMatch(typ, meth, sub, sm) {
 							targets = append(targets, JavaNavigationTarget{
 								Label:  sub.Name + "." + sm.Name + "()",
 								Detail: sub.File,
@@ -1132,7 +1355,7 @@ func (m *JavaHierarchyModel) GutterMarkersForFile(relPath string) []JavaGutterMa
 				for _, supIdx := range allSups {
 					sup := &m.types[supIdx]
 					for _, pm := range sup.Methods {
-						if pm.Name == meth.Name && pm.ParamCount == meth.ParamCount {
+						if javaMethodsMatch(typ, meth, sup, pm) {
 							targets = append(targets, JavaNavigationTarget{
 								Label:  sup.Name + "." + pm.Name + "()",
 								Detail: sup.File,
@@ -1177,12 +1400,15 @@ type JavaHierarchyIndex struct {
 	rootPath          string
 	files             map[string]cachedJavaHierarchyEntry
 	dirty             bool
-	dirtyPaths        map[string]bool
+	dirtyPaths        map[string]uint64
+	invalGen          uint64
+	fullInvalGen      uint64
 	diskGen           uint64
 	lastFullScan      time.Time
 	cachedModel       *JavaHierarchyModel
 	cachedModelGen    uint64
 	cachedOverlayHash uint64
+	onScanStart       func() // optional test hook called during active scan outside mu
 }
 
 // NewJavaHierarchyIndex creates an empty incremental Java hierarchy index.
@@ -1190,7 +1416,7 @@ func NewJavaHierarchyIndex() *JavaHierarchyIndex {
 	return &JavaHierarchyIndex{
 		files:      make(map[string]cachedJavaHierarchyEntry),
 		dirty:      true,
-		dirtyPaths: make(map[string]bool),
+		dirtyPaths: make(map[string]uint64),
 	}
 }
 
@@ -1201,19 +1427,21 @@ func (idx *JavaHierarchyIndex) Invalidate(paths ...string) {
 	}
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
+	idx.invalGen++
 	if len(paths) == 0 {
 		idx.dirty = true
-		idx.dirtyPaths = make(map[string]bool)
+		idx.fullInvalGen = idx.invalGen
+		idx.dirtyPaths = make(map[string]uint64)
 		idx.cachedModel = nil
 		return
 	}
 	if idx.dirtyPaths == nil {
-		idx.dirtyPaths = make(map[string]bool)
+		idx.dirtyPaths = make(map[string]uint64)
 	}
 	for _, p := range paths {
 		clean := filepath.ToSlash(filepath.Clean(p))
 		if clean != "" && clean != "." {
-			idx.dirtyPaths[clean] = true
+			idx.dirtyPaths[clean] = idx.invalGen
 		}
 	}
 	idx.cachedModel = nil
@@ -1296,7 +1524,7 @@ func (idx *JavaHierarchyIndex) Model(ctx context.Context, root *Folder, overlays
 	}
 
 	idx.mu.Lock()
-	if idx.cachedModel != nil && idx.cachedModelGen == idx.diskGen && idx.cachedOverlayHash == overlayHash {
+	if !idx.dirty && len(idx.dirtyPaths) == 0 && idx.cachedModel != nil && idx.cachedModelGen == idx.diskGen && idx.cachedOverlayHash == overlayHash {
 		m := idx.cachedModel
 		idx.mu.Unlock()
 		return m, nil
@@ -1329,7 +1557,7 @@ func (idx *JavaHierarchyIndex) Model(ctx context.Context, root *Folder, overlays
 	model := BuildJavaHierarchyModel(parsed)
 
 	idx.mu.Lock()
-	if idx.rootPath == root.Path && idx.diskGen == diskGen {
+	if idx.rootPath == root.Path && idx.diskGen == diskGen && !idx.dirty && len(idx.dirtyPaths) == 0 {
 		idx.cachedModel = model
 		idx.cachedModelGen = diskGen
 		idx.cachedOverlayHash = overlayHash
@@ -1354,13 +1582,16 @@ func (idx *JavaHierarchyIndex) ensureSynced(ctx context.Context, root *Folder) e
 	idx.mu.Lock()
 	sameRoot := idx.rootPath == root.Path
 	fullDirty := !sameRoot || idx.dirty
-	var dirtyPaths []string
+	startGen := idx.invalGen
+	startFullGen := idx.fullInvalGen
+	var scannedPaths map[string]uint64
 	if !fullDirty && len(idx.dirtyPaths) > 0 {
-		for p := range idx.dirtyPaths {
-			dirtyPaths = append(dirtyPaths, p)
+		scannedPaths = make(map[string]uint64, len(idx.dirtyPaths))
+		for p, gen := range idx.dirtyPaths {
+			scannedPaths[p] = gen
 		}
 	}
-	if !fullDirty && len(dirtyPaths) == 0 {
+	if !fullDirty && len(scannedPaths) == 0 {
 		idx.mu.Unlock()
 		return nil
 	}
@@ -1370,13 +1601,20 @@ func (idx *JavaHierarchyIndex) ensureSynced(ctx context.Context, root *Folder) e
 			existing[k] = v
 		}
 	}
+	hook := idx.onScanStart
 	idx.mu.Unlock()
 
-	// Targeted single-file / multi-file refresh (e.g. after saving a file)
-	if !fullDirty && len(dirtyPaths) > 0 {
-		updated := make(map[string]cachedJavaHierarchyEntry, len(dirtyPaths))
+	if hook != nil {
+		hook()
+	}
+
+	// Targeted single-file / multi-file refresh (e.g. after saving/renaming/deleting a file).
+	// Explicitly invalidated paths are always re-read and re-parsed so equal-length edits
+	// preserving identical mtime+size are never skipped.
+	if !fullDirty && len(scannedPaths) > 0 {
+		updated := make(map[string]cachedJavaHierarchyEntry, len(scannedPaths))
 		removed := make([]string, 0)
-		for _, rel := range dirtyPaths {
+		for rel := range scannedPaths {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -1389,19 +1627,14 @@ func (idx *JavaHierarchyIndex) ensureSynced(ctx context.Context, root *Folder) e
 				removed = append(removed, rel)
 				continue
 			}
-			modTime := info.ModTime().UnixNano()
-			size := info.Size()
-			if prev, ok := existing[rel]; ok && prev.modTime == modTime && prev.size == size {
-				continue
-			}
 			data, err := os.ReadFile(absPath)
 			if err != nil {
 				removed = append(removed, rel)
 				continue
 			}
 			updated[rel] = cachedJavaHierarchyEntry{
-				modTime: modTime,
-				size:    size,
+				modTime: info.ModTime().UnixNano(),
+				size:    info.Size(),
 				parsed:  ParseJavaHierarchyFile(rel, string(data)),
 			}
 		}
@@ -1413,8 +1646,10 @@ func (idx *JavaHierarchyIndex) ensureSynced(ctx context.Context, root *Folder) e
 			for rel, entry := range updated {
 				idx.files[rel] = entry
 			}
-			for _, rel := range dirtyPaths {
-				delete(idx.dirtyPaths, rel)
+			for rel, gen := range scannedPaths {
+				if curGen, ok := idx.dirtyPaths[rel]; ok && curGen == gen {
+					delete(idx.dirtyPaths, rel)
+				}
 			}
 			if len(updated) > 0 || len(removed) > 0 {
 				idx.diskGen++
@@ -1544,8 +1779,14 @@ func (idx *JavaHierarchyIndex) ensureSynced(ctx context.Context, root *Folder) e
 	idx.mu.Lock()
 	idx.rootPath = root.Path
 	idx.files = nextFiles
-	idx.dirty = false
-	idx.dirtyPaths = make(map[string]bool)
+	if idx.fullInvalGen == startFullGen {
+		idx.dirty = false
+	}
+	for p, gen := range idx.dirtyPaths {
+		if gen <= startGen {
+			delete(idx.dirtyPaths, p)
+		}
+	}
 	idx.diskGen++
 	idx.lastFullScan = time.Now()
 	idx.cachedModel = nil

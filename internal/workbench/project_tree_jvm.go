@@ -118,6 +118,9 @@ func (t *projectTree) invalidateJavaFileCache(paths ...string) {
 		if t.springIndex != nil {
 			t.springIndex.Invalidate()
 		}
+		if t.jvmRev != nil {
+			t.jvmRev.Update(func(n int) int { return n + 1 })
+		}
 		return
 	}
 	if t.jvmVersions == nil {
@@ -162,7 +165,7 @@ func (t *projectTree) invalidateJavaFileCache(paths ...string) {
 		}
 		changed = true
 	}
-	if changed {
+	if changed && t.jvmRev != nil {
 		t.jvmRev.Update(func(n int) int { return n + 1 })
 	}
 	if len(reclassify) > 0 {

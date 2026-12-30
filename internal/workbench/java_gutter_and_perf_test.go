@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -10,6 +12,8 @@ import (
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
 func TestJavaInterfaceImplementationGutterIconsAndNavigation(t *testing.T) {
@@ -326,5 +330,143 @@ public class AlphaServiceImpl implements AlphaService {
 	}
 	if !strings.Contains(readOnUI(app, func() string { return w.active.Get().path.Get() }), "AlphaService.java") {
 		t.Fatal("active tab unexpectedly changed during caret moves")
+	}
+}
+
+func TestJavaProjectTreeRenameAndTrashInvalidatesGutterIcons(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless Project Tree rename/trash gutter invalidation test")
+	}
+	root := t.TempDir()
+	writeSearchFixture(t, root, "pom.xml", `<project><artifactId>tree-inval-demo</artifactId></project>`+"\n")
+	writeSearchFixture(t, root, "src/main/java/com/example/OrderService.java", `package com.example;
+public interface OrderService {
+    String create(String code);
+    void cancel(String code);
+}
+`)
+	writeSearchFixture(t, root, "src/main/java/com/example/OrderServiceImpl.java", `package com.example;
+public class OrderServiceImpl implements OrderService {
+    @Override
+    public String create(String code) { return code; }
+    @Override
+    public void cancel(String code) {}
+}
+`)
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+
+	trashDir := t.TempDir()
+	app.TrashFile = func(name string) (string, error) {
+		dst := filepath.Join(trashDir, filepath.Base(name))
+		return dst, os.Rename(name, dst)
+	}
+
+	// Open OrderService.java and verify all 3 implementation gutter icons appear.
+	app.Post(func() {
+		w.openFile(w.project.Get().root, "src/main/java/com/example/OrderService.java", false)
+	})
+	app.WaitFor("id:editor-text >> text:public interface OrderService", uiWait)
+	app.Advance(250 * time.Millisecond)
+	app.WaitFor("id:editor-gutter-icon >> nth=2", uiWait)
+
+	// 1. Rename OrderServiceImpl.java -> OrderServiceImpl.txt via Project Tree: ghost gutter icons must vanish.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.selected.Set("src/main/java/com/example/OrderServiceImpl.java")
+		w.showProjectEntry(renameEntryID)
+	})
+	app.WaitFor("id:project-entry.name", uiWait)
+	app.Post(func() {
+		w.entryDialog.name.Set("OrderServiceImpl.txt")
+		w.submitProjectEntry(w.entryDialog)
+	})
+	app.Advance(250 * time.Millisecond)
+	app.WaitForGone("id:editor-gutter-icon", uiWait)
+
+	// 2. Rename OrderServiceImpl.txt -> OrderServiceImpl.java via Project Tree: gutter icons must immediately return.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.selected.Set("src/main/java/com/example/OrderServiceImpl.txt")
+		w.showProjectEntry(renameEntryID)
+	})
+	app.WaitFor("id:project-entry.name", uiWait)
+	app.Post(func() {
+		w.entryDialog.name.Set("OrderServiceImpl.java")
+		w.submitProjectEntry(w.entryDialog)
+	})
+	app.Advance(250 * time.Millisecond)
+	app.WaitFor("id:editor-gutter-icon >> nth=2", uiWait)
+
+	// 3. Trash OrderServiceImpl.java via Project Tree: ghost gutter icons must vanish immediately.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.selected.Set("src/main/java/com/example/OrderServiceImpl.java")
+		w.trashProjectEntry()
+	})
+	waitAlert(t, app, "Move to Trash")
+	app.Advance(250 * time.Millisecond)
+	app.WaitForGone("id:editor-gutter-icon", uiWait)
+}
+
+func TestEditorLineNumberZeroShiftWithCoverageAndHiddenGutterIcons(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless gutter line-number alignment test")
+	}
+	root := t.TempDir()
+	writeSearchFixture(t, root, "go.mod", "module covgutter\n\ngo 1.27\n")
+	writeSearchFixture(t, root, "main.go", "package main\n\nfunc main() {\n\tprintln(\"hi\")\n}\n")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+
+	app.Post(func() {
+		w.openFile(w.project.Get().root, "main.go", false)
+	})
+	app.WaitFor("id:editor-text >> text:func main", uiWait)
+	app.WaitFor(`id:editor-gutter >> text:"1"`, uiWait)
+	app.Settle()
+
+	// Baseline: gutter icons enabled (hasGutterStrip == true).
+	xVisible := app.Find(`id:editor-gutter >> text:"1"`).Bounds().Origin.X
+
+	// Activate coverage decorations AND hide gutter icons globally.
+	// Because coverageDecorations still supplies GutterMark entries, hasGutterStrip must stay true
+	// so line numbers do not shift right by +11pt.
+	app.Post(func() {
+		tree := w.project.Get()
+		report := workspace.CoverageReport{
+			"main.go": &workspace.CoverageFile{
+				Lines: map[int]bool{3: true, 4: true},
+			},
+		}
+		w.addCoverageSuite(tree, "main", report)
+		_ = w.gutterIconPreferences.Update(func(p gutterIconPreferences) gutterIconPreferences {
+			p.Hidden = true
+			return p
+		})
+	})
+	app.Settle()
+
+	xHiddenWithCoverage := app.Find(`id:editor-gutter >> text:"1"`).Bounds().Origin.X
+	delta := math.Abs(float64(xHiddenWithCoverage - xVisible))
+	if delta != 0 {
+		t.Fatalf("line number shifted horizontally with coverage active and gutter icons hidden: visibleX=%v hiddenWithCovX=%v delta=%v (want 0)",
+			xVisible, xHiddenWithCoverage, delta)
 	}
 }

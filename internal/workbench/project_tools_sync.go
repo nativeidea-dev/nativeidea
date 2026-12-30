@@ -1431,11 +1431,28 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 		windowFocused atomic.Bool
 		isForeground  atomic.Bool
 	)
+	focusWake := make(chan struct{}, 1)
+	notifyFocus := func() {
+		if windowFocused.Load() && isForeground.Load() {
+			select {
+			case focusWake <- struct{}{}:
+			default:
+			}
+		}
+	}
 	cx.Effect(func() {
-		windowFocused.Store(cx.Env().Lifecycle() == core.LifecycleActive && cx.Env().WindowFocused())
+		focused := cx.Env().Lifecycle() == core.LifecycleActive && cx.Env().WindowFocused()
+		windowFocused.Store(focused)
+		if focused {
+			notifyFocus()
+		}
 	})
 	cx.Effect(func() {
-		isForeground.Store(w.project.Get() == tree)
+		fg := w.project.Get() == tree
+		isForeground.Store(fg)
+		if fg {
+			notifyFocus()
+		}
 	})
 
 	go func() {
@@ -1444,26 +1461,50 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 		recheckTicker := time.NewTicker(recheckInterval)
 		defer recheckTicker.Stop()
 
-		var lastFP string
+		runRecheck := func() {
+			if !w.lspAutoInstallEnabledAtomic() || !windowFocused.Load() || !isForeground.Load() {
+				return
+			}
+			if tree.lsp == nil || !tree.lsp.trusted.Load() {
+				return
+			}
+			cx.Post(func() {
+				if cx.Disposed() || w.disposed || w.project.Get() != tree || !tree.trusted.Get() || tree.tools == nil || !w.lspAutoInstallEnabled() {
+					return
+				}
+				policyGen := w.updateLiveToolPolicy(tree, true)
+				snap := w.captureProjectToolSyncSnapshot(tree, policyGen)
+				w.scheduleProjectToolSync(tree, snap, false)
+			})
+		}
+
+		var (
+			lastFP     string
+			recheckDue bool
+		)
 		for {
 			select {
 			case <-watchCtx.Done():
 				return
-			case <-recheckTicker.C:
+			case <-focusWake:
+				if !recheckDue {
+					continue
+				}
 				if !w.lspAutoInstallEnabledAtomic() || !windowFocused.Load() || !isForeground.Load() {
 					continue
 				}
-				if tree.lsp == nil || !tree.lsp.trusted.Load() {
+				recheckDue = false
+				runRecheck()
+			case <-recheckTicker.C:
+				if !w.lspAutoInstallEnabledAtomic() {
 					continue
 				}
-				cx.Post(func() {
-					if cx.Disposed() || w.disposed || w.project.Get() != tree || !tree.trusted.Get() || tree.tools == nil || !w.lspAutoInstallEnabled() {
-						return
-					}
-					policyGen := w.updateLiveToolPolicy(tree, true)
-					snap := w.captureProjectToolSyncSnapshot(tree, policyGen)
-					w.scheduleProjectToolSync(tree, snap, false)
-				})
+				if !windowFocused.Load() || !isForeground.Load() {
+					recheckDue = true
+					continue
+				}
+				recheckDue = false
+				runRecheck()
 			case <-watchTicker.C:
 				if !w.lspAutoInstallEnabledAtomic() || !windowFocused.Load() || !isForeground.Load() {
 					continue

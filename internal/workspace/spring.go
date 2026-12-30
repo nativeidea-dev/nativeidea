@@ -573,11 +573,14 @@ type SpringIndex struct {
 	rootPath          string
 	files             map[string]cachedSpringEntry
 	dirty             bool
-	dirtyPaths        map[string]bool
+	dirtyPaths        map[string]uint64
+	invalGen          uint64
+	fullInvalGen      uint64
 	diskGen           uint64
 	cachedModel       *SpringModel
 	cachedModelGen    uint64
 	cachedOverlayHash uint64
+	onScanStart       func() // optional test hook called during active scan outside mu
 }
 
 // NewSpringIndex creates an empty incremental Spring workspace index.
@@ -585,7 +588,7 @@ func NewSpringIndex() *SpringIndex {
 	return &SpringIndex{
 		files:      make(map[string]cachedSpringEntry),
 		dirty:      true,
-		dirtyPaths: make(map[string]bool),
+		dirtyPaths: make(map[string]uint64),
 	}
 }
 
@@ -596,19 +599,21 @@ func (idx *SpringIndex) Invalidate(paths ...string) {
 	}
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
+	idx.invalGen++
 	if len(paths) == 0 {
 		idx.dirty = true
-		idx.dirtyPaths = make(map[string]bool)
+		idx.fullInvalGen = idx.invalGen
+		idx.dirtyPaths = make(map[string]uint64)
 		idx.cachedModel = nil
 		return
 	}
 	if idx.dirtyPaths == nil {
-		idx.dirtyPaths = make(map[string]bool)
+		idx.dirtyPaths = make(map[string]uint64)
 	}
 	for _, p := range paths {
 		clean := filepath.ToSlash(filepath.Clean(p))
 		if clean != "" && clean != "." {
-			idx.dirtyPaths[clean] = true
+			idx.dirtyPaths[clean] = idx.invalGen
 		}
 	}
 	idx.cachedModel = nil
@@ -643,7 +648,7 @@ func (idx *SpringIndex) Model(ctx context.Context, root *Folder, overlays map[st
 	}
 
 	idx.mu.Lock()
-	if idx.cachedModel != nil && idx.cachedModelGen == idx.diskGen && idx.cachedOverlayHash == overlayHash {
+	if !idx.dirty && len(idx.dirtyPaths) == 0 && idx.cachedModel != nil && idx.cachedModelGen == idx.diskGen && idx.cachedOverlayHash == overlayHash {
 		m := idx.cachedModel
 		idx.mu.Unlock()
 		return m, nil
@@ -681,7 +686,7 @@ func (idx *SpringIndex) Model(ctx context.Context, root *Folder, overlays map[st
 	model := buildSpringModelFromParsed(parsed)
 
 	idx.mu.Lock()
-	if idx.rootPath == root.Path && idx.diskGen == diskGen {
+	if idx.rootPath == root.Path && idx.diskGen == diskGen && !idx.dirty && len(idx.dirtyPaths) == 0 {
 		idx.cachedModel = model
 		idx.cachedModelGen = diskGen
 		idx.cachedOverlayHash = overlayHash
@@ -706,13 +711,16 @@ func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
 	idx.mu.Lock()
 	sameRoot := idx.rootPath == root.Path
 	fullDirty := !sameRoot || idx.dirty
-	var dirtyPaths []string
+	startGen := idx.invalGen
+	startFullGen := idx.fullInvalGen
+	var scannedPaths map[string]uint64
 	if !fullDirty && len(idx.dirtyPaths) > 0 {
-		for p := range idx.dirtyPaths {
-			dirtyPaths = append(dirtyPaths, p)
+		scannedPaths = make(map[string]uint64, len(idx.dirtyPaths))
+		for p, gen := range idx.dirtyPaths {
+			scannedPaths[p] = gen
 		}
 	}
-	if !fullDirty && len(dirtyPaths) == 0 {
+	if !fullDirty && len(scannedPaths) == 0 {
 		idx.mu.Unlock()
 		return nil
 	}
@@ -722,12 +730,17 @@ func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
 			existing[k] = v
 		}
 	}
+	hook := idx.onScanStart
 	idx.mu.Unlock()
 
-	if !fullDirty && len(dirtyPaths) > 0 {
-		updated := make(map[string]cachedSpringEntry, len(dirtyPaths))
+	if hook != nil {
+		hook()
+	}
+
+	if !fullDirty && len(scannedPaths) > 0 {
+		updated := make(map[string]cachedSpringEntry, len(scannedPaths))
 		removed := make([]string, 0)
-		for _, rel := range dirtyPaths {
+		for rel := range scannedPaths {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -741,19 +754,14 @@ func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
 				removed = append(removed, rel)
 				continue
 			}
-			modTime := info.ModTime().UnixNano()
-			size := info.Size()
-			if prev, ok := existing[rel]; ok && prev.modTime == modTime && prev.size == size {
-				continue
-			}
 			data, err := os.ReadFile(absPath)
 			if err != nil {
 				removed = append(removed, rel)
 				continue
 			}
 			updated[rel] = cachedSpringEntry{
-				modTime: modTime,
-				size:    size,
+				modTime: info.ModTime().UnixNano(),
+				size:    info.Size(),
 				parsed:  parseSpringSourceFile(endpointSourceFile{rel: rel, ext: ext, text: string(data)}),
 			}
 		}
@@ -765,8 +773,10 @@ func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
 			for rel, entry := range updated {
 				idx.files[rel] = entry
 			}
-			for _, rel := range dirtyPaths {
-				delete(idx.dirtyPaths, rel)
+			for rel, gen := range scannedPaths {
+				if curGen, ok := idx.dirtyPaths[rel]; ok && curGen == gen {
+					delete(idx.dirtyPaths, rel)
+				}
 			}
 			if len(updated) > 0 || len(removed) > 0 {
 				idx.diskGen++
@@ -898,8 +908,14 @@ func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
 	idx.mu.Lock()
 	idx.rootPath = root.Path
 	idx.files = nextFiles
-	idx.dirty = false
-	idx.dirtyPaths = make(map[string]bool)
+	if idx.fullInvalGen == startFullGen {
+		idx.dirty = false
+	}
+	for p, gen := range idx.dirtyPaths {
+		if gen <= startGen {
+			delete(idx.dirtyPaths, p)
+		}
+	}
 	idx.diskGen++
 	idx.cachedModel = nil
 	idx.mu.Unlock()
@@ -1327,22 +1343,31 @@ func readBalancedParens(text string, openParenIdx int) (string, bool) {
 	return "", false
 }
 
-var springRegexCache sync.Map // expr -> *regexp.Regexp
+const maxSpringRegexCacheEntries = 1024
+
+var (
+	springRegexCacheMu sync.RWMutex
+	springRegexCache   = make(map[string]*regexp.Regexp)
+)
 
 func compileSpringRegexCached(expr string) (*regexp.Regexp, bool) {
-	if v, ok := springRegexCache.Load(expr); ok {
-		if r, ok := v.(*regexp.Regexp); ok && r != nil {
-			return r, true
-		}
-		return nil, false
+	springRegexCacheMu.RLock()
+	r, ok := springRegexCache[expr]
+	springRegexCacheMu.RUnlock()
+	if ok {
+		return r, r != nil
 	}
 	compiled, err := regexp.Compile(expr)
 	if err != nil {
-		springRegexCache.Store(expr, (*regexp.Regexp)(nil))
-		return nil, false
+		compiled = nil
 	}
-	springRegexCache.Store(expr, compiled)
-	return compiled, true
+	springRegexCacheMu.Lock()
+	if len(springRegexCache) >= maxSpringRegexCacheEntries {
+		clear(springRegexCache)
+	}
+	springRegexCache[expr] = compiled
+	springRegexCacheMu.Unlock()
+	return compiled, compiled != nil
 }
 
 func matchSpringClassPattern(pattern, pkg, className string) bool {

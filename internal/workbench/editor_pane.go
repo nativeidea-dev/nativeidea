@@ -307,7 +307,15 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			}
 			goMarks := e.Language == "go" && !b.isReadOnly() && tree != nil && tree.trusted.Get() &&
 				(prefs.shows(gutterRun) || prefs.shows(gutterInheritors) || prefs.shows(gutterSupers))
-			return goMarks || len(marks()) != 0
+			if goMarks || len(marks()) != 0 {
+				return true
+			}
+			for _, d := range w.coverageDecorations(cx, b) {
+				if d.Gutter != nil {
+					return true
+				}
+			}
+			return false
 		})
 		e.StylesFunc = func() baseeditor.Styles {
 			styles := w.documentEditorStyles(cx, b, e.FontSize, numberEdge())

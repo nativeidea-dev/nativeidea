@@ -49,7 +49,7 @@ func (w *workbench) noteBuildFileChanged(tree *projectTree, path string) {
 	if tree == nil {
 		return
 	}
-	if strings.EqualFold(filepath.Ext(path), ".java") {
+	if ext := filepath.Ext(path); strings.EqualFold(ext, ".java") || strings.EqualFold(ext, ".kt") {
 		tree.invalidateJavaFileCache(path)
 	}
 	if isMavenBuildFile(path) && tree.maven != nil {
