@@ -116,6 +116,7 @@ func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) 
 		editorFocus: core.NewSignal(cx, false),
 		pinned:      core.NewSignal(cx, pinned), preview: core.NewSignal(cx, preview),
 		viewChanged:        core.NewSignal(cx, uint64(0)),
+		selectionRev:       core.NewSignal(cx, uint64(0)),
 		selectionMatch:     core.NewSignal(cx, selectionMatchState{}),
 		dartClosingLabels:  core.NewSignalFunc(cx, dartls.ClosingLabelSnapshot{}, dartls.EqualClosingLabelSnapshots),
 		find:               newEditorFindState(cx),

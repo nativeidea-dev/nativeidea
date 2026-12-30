@@ -202,7 +202,7 @@ func editorSelection(b *buffer) editor.Range {
 
 func (r *editorFindResults) current(b *buffer) int {
 	b.caret.Get()
-	b.selectionMatch.Get()
+	b.selectionRev.Get()
 	selection := editorSelection(b)
 	i, ok := slices.BinarySearchFunc(r.ranges, selection.Start, func(span editor.Range, p editor.Position) int {
 		return comparePosition(span.Start, p)

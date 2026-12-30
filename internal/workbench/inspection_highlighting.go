@@ -85,7 +85,7 @@ func (w *workbench) inspectionTypoDecorations(cx *core.Scope, b *buffer) []edito
 			typos = append(typos, item.Range)
 		}
 	}
-	return typoRangeDecorations(b.text, typos, diagnostics, w.inspectionTextStyle(cx, "diagnosticTypo", editorLanguage(b.fileType)))
+	return typoRangeDecorationsWithIndex(b.textIndex(), typos, diagnostics, w.inspectionTextStyle(cx, "diagnosticTypo", editorLanguage(b.fileType)))
 }
 
 // Typo marks leave the overlapping parts of errors, warnings and tagged text
@@ -94,7 +94,13 @@ func typoRangeDecorations(text string, typos []editor.Range, diagnostics []edito
 	if len(typos) == 0 {
 		return nil
 	}
-	index := workspace.IndexText(text)
+	return typoRangeDecorationsWithIndex(workspace.IndexText(text), typos, diagnostics, style)
+}
+
+func typoRangeDecorationsWithIndex(index workspace.TextIndex, typos []editor.Range, diagnostics []editor.Diagnostic, style core.Style) []editor.Decoration {
+	if len(typos) == 0 {
+		return nil
+	}
 	var blocked []workspace.ByteRange
 	for _, item := range diagnostics {
 		if item.Severity <= editor.SeverityWarning || item.Has(editor.TagUnnecessary) || item.Has(editor.TagDeprecated) {

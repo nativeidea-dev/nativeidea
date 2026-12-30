@@ -100,9 +100,16 @@ type buffer struct {
 	editorFrame                core.Bounds
 	lastScroll                 core.Point
 	viewChanged                *core.Signal[uint64]
+	selectionRev               *core.Signal[uint64]
 	selectionMatch             *core.Signal[selectionMatchState]
+	selectionMatchStop         func() bool
+	selectionMatchClearing     bool
 	cachedIndexVersion         uint64
 	cachedIndex                workspace.TextIndex
+	pythonRunTargetsValid      bool
+	pythonRunTargetsPath       string
+	pythonRunTargetsVersion    uint64
+	pythonRunTargets           []workspace.PythonRunnableTarget
 	dartClosingLabels          *core.Signal[dartls.ClosingLabelSnapshot]
 	find                       *editorFindState
 	httpBlocks                 *core.Signal[[]workspace.HTTPRequestBlock]
@@ -139,6 +146,8 @@ type workbench struct {
 	appVersion                       string
 	windowTitle                      string
 	cancelModifierTaps               func()
+	menuBuildCount                   int
+	menuApplyCount                   int
 	project                          *core.Signal[*projectTree]
 	projectTabs                      *core.Signal[[]*projectTab]
 	pendingSessionTabs               map[*projectTab]bool

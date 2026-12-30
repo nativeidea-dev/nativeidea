@@ -113,6 +113,20 @@ func (w *workbench) fileBufferEditor(cx *core.Scope, b *buffer) core.Node {
 	return w.textBufferEditor(cx, b)
 }
 
+func (b *buffer) clearSelectionMatch() {
+	if b == nil {
+		return
+	}
+	if b.selectionMatchStop != nil {
+		b.selectionMatchStop()
+		b.selectionMatchStop = nil
+	}
+	b.selectionMatchClearing = false
+	if b.selectionMatch != nil && b.selectionMatch.GetUntracked() != (selectionMatchState{}) {
+		b.selectionMatch.Set(selectionMatchState{})
+	}
+}
+
 func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 	w.watchEditorFind(cx, b)
 	w.watchEditorOutline(cx, b)
@@ -142,6 +156,50 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 		return len(a) == 0 && len(b) == 0
 	})
 	methodSeparators := w.editorMethodSeparators(cx, b)
+	b.clearSelectionMatch()
+	cx.Cleanup(func() {
+		if b.selectionMatchStop != nil {
+			b.selectionMatchStop()
+			b.selectionMatchStop = nil
+		}
+		b.selectionMatchClearing = false
+	})
+	scheduleSelectionMatch := func(nextMatch selectionMatchState) {
+		if nextMatch.query == "" && b.selectionMatchClearing && b.selectionMatchStop != nil {
+			return
+		}
+		if b.selectionMatchStop != nil {
+			b.selectionMatchStop()
+			b.selectionMatchStop = nil
+		}
+		b.selectionMatchClearing = false
+		if nextMatch == b.selectionMatch.GetUntracked() {
+			return
+		}
+		version := b.version.GetUntracked()
+		selRev := b.selectionRev.GetUntracked()
+		b.selectionMatchClearing = nextMatch.query == ""
+		cx.Run(func() {
+			b.selectionMatchStop = cx.AfterFunc(selectionOccurrenceDebounce, func() {
+				b.selectionMatchStop = nil
+				b.selectionMatchClearing = false
+				if w.disposed || cx.Disposed() {
+					return
+				}
+				if nextMatch.query != "" {
+					if b.version.GetUntracked() != version || b.selectionRev.GetUntracked() != selRev {
+						return
+					}
+				} else if b.selectionRev.GetUntracked() != selRev {
+					sels := b.ref.Selections()
+					if len(sels) == 1 && sels[0].Anchor != sels[0].Head && markdownSelectionText(b.ref.SelectedText()) != "" {
+						return
+					}
+				}
+				b.selectionMatch.Set(nextMatch)
+			})
+		})
+	}
 	return core.View{Style: fill, Children: []core.Node{
 		core.Show{When: func() bool { return isHTTPRequestFile(b.path.Get()) && w.bufferProjectTree(b) != nil }, Then: func(cx *core.Scope) core.Node {
 			return w.httpToolbar(cx, w.bufferProjectTree(b), b)
@@ -214,6 +272,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 			},
 			OnChange: func(text string) {
 				before := b.text
+				b.clearSelectionMatch()
 				b.graphqlSent.Set(nil)
 				w.clearStatusMessage()
 				w.editorChanged(b, text)
@@ -234,6 +293,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 				if b.markdown != nil {
 					b.markdown.updateSourceSelection(&b.ref, selections)
 				}
+				b.selectionRev.Update(func(n uint64) uint64 { return n + 1 })
 				if len(selections) > 0 {
 					if len(b.graphqlSent.GetUntracked()) > 0 {
 						b.graphqlSent.Set(nil)
@@ -246,7 +306,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 							nextMatch = selectionMatchState{selection: selections[0], query: q}
 						}
 					}
-					b.selectionMatch.Set(nextMatch)
+					scheduleSelectionMatch(nextMatch)
 					if w.currentEditorGeneral.Get().CenterCaret && b.editorFocus.Get() {
 						b.ref.RevealPosition(head, true)
 					}
@@ -255,6 +315,8 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 						b.viewChanged.Update(func(n uint64) uint64 { return n + 1 })
 					}
 					w.recordNavigation(b, false)
+				} else {
+					scheduleSelectionMatch(selectionMatchState{})
 				}
 			},
 		}),

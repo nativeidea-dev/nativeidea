@@ -308,7 +308,7 @@ func comparisonSelection(tab *buffer) string {
 	if main.Anchor == main.Head {
 		return ""
 	}
-	index := workspace.IndexText(tab.text)
+	index := tab.textIndex()
 	from, to := index.Offset(workspace.Position(main.Anchor)), index.Offset(workspace.Position(main.Head))
 	return tab.text[min(from, to):max(from, to)]
 }

@@ -98,6 +98,7 @@ type pluginCodeActionProvider struct {
 	languages []string
 	kinds     []string
 	cb        *nativeext.Callback
+	invokeFn  func(context.Context, []byte) ([]byte, error)
 }
 
 type resolvedPluginCodeAction struct {
@@ -2129,7 +2130,7 @@ func (w *workbench) matchingPluginCodeActionProviders(languageID string, only []
 	var out []pluginCodeActionProvider
 	for _, k := range keys {
 		prov := w.plugins.ext.codeActionProviders[k]
-		if prov.cb == nil || !pluginLanguageMatches(prov.languages, languageID) {
+		if (prov.cb == nil && prov.invokeFn == nil) || !pluginLanguageMatches(prov.languages, languageID) {
 			continue
 		}
 		if len(only) > 0 && len(prov.kinds) > 0 {
@@ -2207,7 +2208,15 @@ func invokePluginCodeActionProviders(
 		if ctx.Err() != nil {
 			break
 		}
-		raw, callErr := invokeCallbackWithContext(ctx, cx, onEngine, stale, prov.cb, payload)
+		var (
+			raw     []byte
+			callErr error
+		)
+		if prov.invokeFn != nil {
+			raw, callErr = prov.invokeFn(ctx, payload)
+		} else {
+			raw, callErr = invokeCallbackWithContext(ctx, cx, onEngine, stale, prov.cb, payload)
+		}
 		if callErr != nil || len(raw) == 0 {
 			continue
 		}

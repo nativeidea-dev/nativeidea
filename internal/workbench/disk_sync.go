@@ -185,9 +185,13 @@ func (w *workbench) useDiskVersion(d *document, tabs []*buffer, next *workspace.
 			if tab.initialView == nil {
 				tab.initialView = &editorViewState{Selections: tab.ref.Selections(), Scroll: tab.ref.ScrollOffset()}
 			}
+			if oldText != next.Text || kindChanged || next.Kind != workspace.TextFile {
+				tab.clearSelectionMatch()
+			}
 		} else {
 			tab.initialView = nil
 			tab.caret.Set(editor.Position{})
+			tab.clearSelectionMatch()
 		}
 	}
 	d.reload.Update(func(n uint64) uint64 { return n + 1 })
