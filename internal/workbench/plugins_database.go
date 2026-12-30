@@ -370,8 +370,10 @@ func sanitizeDatabaseName(raw string) string {
 		return ""
 	}
 
-	// Reject key=value connection strings (e.g. libpq "host=... password=... dbname=...").
-	if strings.Contains(s, "=") && strings.ContainsAny(s, " \t") {
+	// Reject key=value connection strings (space-, semicolon-, tab-, or
+	// newline-delimited, or bare key=value); ?query, #fragment, and ;params
+	// have already been stripped above.
+	if strings.Contains(s, "=") {
 		return ""
 	}
 
@@ -806,7 +808,7 @@ func (ph *pluginHost) flushDatabaseSchemaEvents(gen uint64) {
 }
 
 func (ph *pluginHost) unregisterDatabaseProvider(providerID, pluginID string, gen uint64) {
-	if ph == nil || ph.database == nil {
+	if ph == nil || ph.database == nil || ph.database.disposed.Load() {
 		return
 	}
 	db := ph.database
@@ -1454,6 +1456,9 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 			subID := db.nextSubID
 			var sub *pluginDatabaseSub
 			_, cb, err := sctx.BindHandle(func() {
+				if db.disposed.Load() {
+					return
+				}
 				if sub != nil {
 					sub.active.Store(false)
 					sub.cb = nil
