@@ -994,7 +994,45 @@ func (w *workbench) locateActiveServiceWithFocus(tree *projectTree, focus bool) 
 	explicit := svc.explicitGroups.GetUntracked()
 	finish := func() {
 		if focus {
+			if svc.activeTabID.GetUntracked() != "" {
+				svc.activeTabID.Set("")
+			}
 			svc.treeRef.Focus()
+		}
+	}
+	// 0. If the currently selected node is already an active running non-hidden service, keep it
+	// instead of jumping to a different running service (e.g. s2 -> s1 on Services re-open).
+	if cur := svc.selectedNode.GetUntracked(); cur != "" {
+		activeCur := false
+		switch {
+		case strings.HasPrefix(cur, servicesRunPrefix):
+			cfgID := strings.TrimPrefix(cur, servicesRunPrefix)
+			if !hidden[cfgID] {
+				rs := svc.runSession(cfgID)
+				ds := svc.debugSession(cfgID)
+				activeCur = (rs != nil && rs.active.GetUntracked()) || (ds != nil && ds.active.GetUntracked())
+			}
+		case strings.HasPrefix(cur, servicesTomcatPref):
+			tid := strings.TrimPrefix(cur, servicesTomcatPref)
+			if !hidden[tid] {
+				rt := svc.tomcatRuntime(w.cx, tid)
+				activeCur = rt != nil && rt.running.GetUntracked()
+			}
+		case strings.HasPrefix(cur, servicesDockerPref):
+			cid := strings.TrimPrefix(cur, servicesDockerPref)
+			for _, c := range svc.dockerContainers.GetUntracked() {
+				if c.ID == cid && strings.EqualFold(c.State, "running") {
+					activeCur = true
+					break
+				}
+			}
+		}
+		if activeCur {
+			if focus {
+				w.selectServiceNode(tree, cur)
+				finish()
+			}
+			return
 		}
 	}
 	// 1. Prefer a currently running Spring Boot service.
@@ -1220,13 +1258,14 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 		}
 	})
 
+	// Initial/re-open visibility sync: load metadata/history once, and locate active service only on open transition.
+	wasVisible := false
 	cx.Effect(func() {
 		visible := tree.docks.visible(servicesPaneID)
 		activeProject := w.project.Get() == tree
-		trusted := tree.trusted.Get()
-		_ = svc.springRevision.Get()
-		alwaysSel := svc.alwaysSelectActive.Get()
-		if !visible || !activeProject {
+		shown := visible && activeProject
+		defer func() { wasVisible = shown }()
+		if !shown {
 			return
 		}
 		if !svc.springMetaLoaded {
@@ -1236,14 +1275,35 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 			svc.httpHistoryLoaded = true
 			w.refreshHTTPHistory(tree)
 		}
-		if alwaysSel {
-			w.locateActiveServiceNoFocus(tree)
+		if !wasVisible {
+			if svc.alwaysSelectActive.GetUntracked() {
+				w.locateActiveServiceNoFocus(tree)
+			}
+			w.selectDefaultServiceIfEmpty(tree)
+		}
+	})
+
+	// Pick an initial selection when configs arrive asynchronously while nothing is selected yet.
+	cx.Effect(func() {
+		visible := tree.docks.visible(servicesPaneID)
+		activeProject := w.project.Get() == tree
+		_ = svc.springRevision.Get()
+		if !visible || !activeProject {
+			return
 		}
 		w.selectDefaultServiceIfEmpty(tree)
+	})
+
+	// Lazy-load Docker containers only when a Docker node is selected in a trusted project.
+	cx.Effect(func() {
+		visible := tree.docks.visible(servicesPaneID)
+		activeProject := w.project.Get() == tree
+		trusted := tree.trusted.Get()
 		sel := svc.selectedNode.Get()
-		if trusted && !svc.dockerLoaded && isDockerServiceNodeID(sel) {
-			w.refreshDockerContainers(tree)
+		if !visible || !activeProject || !trusted || svc.dockerLoaded || !isDockerServiceNodeID(sel) {
+			return
 		}
+		w.refreshDockerContainers(tree)
 	})
 
 	// Shared memo so header visibility and tree view build the Services tree model only once per change.
@@ -1433,11 +1493,11 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 
 	renderDetailFor := func(cx *core.Scope, sel string) core.Node {
 		showDash := svc.showDashboard.Get()
-		// Status sub-group (e.g. status:group:spring-boot:running) maps cleanly to its parent group dashboard.
+		// Status sub-group (e.g. status:group:spring-boot:running or status:docker-section:containers:running) maps cleanly to its parent view.
 		if rest, ok := strings.CutPrefix(sel, servicesStatusPrefix); ok {
 			if idx := strings.LastIndex(rest, ":"); idx > 0 {
 				parentID := rest[:idx]
-				if strings.HasPrefix(parentID, servicesGroupPrefix) {
+				if strings.HasPrefix(parentID, servicesGroupPrefix) || parentID == servicesDockerSectionConts {
 					sel = parentID
 				}
 			}

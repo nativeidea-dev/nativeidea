@@ -14,6 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -943,4 +944,150 @@ func TestServicesIDEALayoutTogglesDashboardOptionsAndLocalization(t *testing.T) 
 	if !strings.Contains(app.Find("id:services.empty").Text, "Select service to view details") {
 		app.WaitFor(`id:services.empty >> text:"Select service to view details"`, uiWait)
 	}
+}
+
+func TestServicesAlwaysSelectActivePreservesManualSelectionAndSubgroupRouting(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFixture(t, root, "src/main/resources/application.properties", "server.port=8096\n")
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	s1 := goRunConfig{ID: "spring-boot:s1", Name: "AlphaService", TypeID: "spring-boot"}
+	s2 := goRunConfig{ID: "spring-boot:s2", Name: "BetaService", TypeID: "spring-boot"}
+	s3 := goRunConfig{ID: "spring-boot:s3", Name: "GammaStopped", TypeID: "spring-boot"}
+
+	release := make(chan struct{})
+	var closeOnce sync.Once
+	stop := func() { closeOnce.Do(func() { close(release) }) }
+	defer stop()
+
+	app.Post(func() {
+		tree := w.project.Get()
+		w.upsertProjectRunConfig(tree, s1)
+		w.upsertProjectRunConfig(tree, s2)
+		w.upsertProjectRunConfig(tree, s3)
+		tree.services.showGroup(servicesGroupDocker)
+		tree.services.dockerContainers.Set([]workspace.DockerContainer{
+			{ID: "c-live", Name: "web-live", Image: "nginx:1", State: "running", Status: "Up 3m"},
+		})
+		// Launch two running Spring Boot services (s1 and s2) while s3 stays stopped.
+		w.launchExecutionNow(tree, s1, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			emit(workspace.GoEvent{Action: "output", Stream: workspace.GoStdout, Output: "Tomcat started on port 8096 (http)\n"})
+			select {
+			case <-ctx.Done():
+			case <-release:
+			}
+			return nil, nil
+		}, nil)
+		w.launchExecutionNow(tree, s2, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			emit(workspace.GoEvent{Action: "output", Stream: workspace.GoStdout, Output: "Tomcat started on port 8097 (http)\n"})
+			select {
+			case <-ctx.Done():
+			case <-release:
+			}
+			return nil, nil
+		}, nil)
+		tree.services.expandGroup(servicesGroupSpring)
+		// Enable Always Select Active Service.
+		w.setServicesAlwaysSelectActive(tree, true)
+		tree.docks.show(servicesPaneID)
+	})
+	app.WaitFor("id:services.tree.row.run:spring-boot:s1", uiWait)
+	app.WaitFor("id:services.tree.row.run:spring-boot:s2", uiWait)
+	app.WaitFor("id:services.tree.row.run:spring-boot:s3", uiWait)
+
+	// 1. Manually clicking s2 while Always Select Active Service is enabled must NOT bounce back to s1.
+	app.Press("id:services.tree.row.run:spring-boot:s2")
+	app.Settle()
+	var sel string
+	app.Post(func() { sel = w.project.Get().services.selectedNode.GetUntracked() })
+	app.Settle()
+	if sel != "run:spring-boot:s2" {
+		t.Fatalf("after clicking s2, selectedNode = %q, want run:spring-boot:s2", sel)
+	}
+
+	// 2. Bumping springRevision (status/port heartbeat) must NOT hijack selectedNode away from s2.
+	app.Post(func() {
+		w.project.Get().services.bumpRevision()
+	})
+	app.Settle()
+	app.Post(func() { sel = w.project.Get().services.selectedNode.GetUntracked() })
+	app.Settle()
+	if sel != "run:spring-boot:s2" {
+		t.Fatalf("after springRevision bump on s2, selectedNode = %q, want run:spring-boot:s2", sel)
+	}
+
+	// 3. Manually clicking group:spring-boot dashboard must stay on group:spring-boot even after springRevision bump.
+	app.Press("id:services.tree.row.group:spring-boot")
+	app.WaitFor("id:services.spring.panel", uiWait)
+	app.Post(func() {
+		w.project.Get().services.bumpRevision()
+	})
+	app.Settle()
+	app.Post(func() { sel = w.project.Get().services.selectedNode.GetUntracked() })
+	app.Settle()
+	if sel != servicesGroupSpring {
+		t.Fatalf("after clicking group:spring-boot + springRevision bump, selectedNode = %q, want %q", sel, servicesGroupSpring)
+	}
+
+	// 4. Manually clicking stopped service s3 must stay on s3 (not bounce back to s1).
+	app.Post(func() { w.project.Get().services.expandGroup(servicesGroupSpring) })
+	app.WaitFor("id:services.tree.row.run:spring-boot:s3", uiWait)
+	app.Press("id:services.tree.row.run:spring-boot:s3")
+	app.Settle()
+	app.Post(func() { sel = w.project.Get().services.selectedNode.GetUntracked() })
+	app.Settle()
+	if sel != "run:spring-boot:s3" {
+		t.Fatalf("after clicking stopped s3, selectedNode = %q, want run:spring-boot:s3", sel)
+	}
+
+	// 5. Starting s3 as a newly active service while Always Select Active Service is enabled selects s3.
+	app.Post(func() {
+		tree := w.project.Get()
+		w.selectServiceNode(tree, servicesGroupSpring)
+		launchCfg := cloneRunConfig(s3)
+		launchCfg.keepDashboardSelection = true
+		w.launchExecutionNow(tree, launchCfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			emit(workspace.GoEvent{Action: "output", Stream: workspace.GoStdout, Output: "Tomcat started on port 8098 (http)\n"})
+			select {
+			case <-ctx.Done():
+			case <-release:
+			}
+			return nil, nil
+		}, nil)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		var cur string
+		app.Post(func() { cur = w.project.Get().services.selectedNode.GetUntracked() })
+		app.Settle()
+		return cur == "run:spring-boot:s3"
+	})
+
+	// 6. Optional suggestion 1: Selecting Docker container status subgroup routes to Docker view (not services.empty).
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.groupByStatus.Set(true)
+		w.selectServiceNode(tree, "status:docker-section:containers:running")
+	})
+	app.Settle()
+	if app.Exists("id:services.empty") {
+		t.Fatal("selecting status:docker-section:containers:running must not fall back to services.empty")
+	}
+
+	// 7. Optional suggestion 2: Select Opened Service (Locate) while a detached tab is active switches back to All Services.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.groupByStatus.Set(false)
+		w.selectServiceNode(tree, "run:spring-boot:s2")
+		tree.services.openServiceTab("run:spring-boot:s2", "BetaService", icons.SpringBoot)
+	})
+	app.WaitFor("id:services.tab.run:spring-boot:s2", uiWait)
+	app.Press("id:services.locate")
+	app.WaitUntil(uiWait, func() bool {
+		var activeTab string
+		app.Post(func() { activeTab = w.project.Get().services.activeTabID.GetUntracked() })
+		app.Settle()
+		return activeTab == ""
+	})
 }
