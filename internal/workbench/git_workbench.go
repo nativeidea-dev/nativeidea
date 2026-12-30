@@ -103,6 +103,8 @@ type projectGit struct {
 	commitMessageComposing      bool
 	commitPendingSubmit         bool
 	commitPendingOp             gitCommitOperation
+	commitPendingDialog         string
+	commitPendingRef            *core.Ref
 
 	messageRef        core.Ref
 	dialogMessageRef  core.Ref
@@ -366,16 +368,55 @@ func (w *workbench) gitCommitReason(tr locales.Messages) string {
 	return ""
 }
 
+func isRefFocused(cx *core.Scope, ref *core.Ref) bool {
+	if ref == nil {
+		return false
+	}
+	f := core.FocusedRef(cx)
+	return f != nil && *f == *ref
+}
+
+func clearCommitComposition(g *projectGit, ref *core.Ref) {
+	if g == nil {
+		return
+	}
+	if ref != nil && g.commitPendingRef != nil && g.commitPendingRef != ref {
+		return
+	}
+	g.commitMessageComposing = false
+	g.commitPendingSubmit = false
+	g.commitPendingDialog = ""
+	g.commitPendingRef = nil
+}
+
+func (w *workbench) activeCommitMessageRef(tree *projectTree) *core.Ref {
+	if tree == nil {
+		return nil
+	}
+	if w.openDialog.Get() == gitCommitDialogID {
+		return &tree.git.dialogMessageRef
+	}
+	return &tree.git.messageRef
+}
+
 func (w *workbench) focusCommitMessage(tree *projectTree, ref *core.Ref) {
 	if tree == nil || ref == nil || w.project.Get() != tree {
 		return
 	}
+	expectedDialog := w.openDialog.Get()
 	ref.Focus()
-	if core.FocusedRef(w.cx) != ref {
+	if !isRefFocused(w.cx, ref) {
 		w.cx.Post(func() {
-			if w.project.Get() == tree {
-				ref.Focus()
+			if w.project.Get() != tree || w.openDialog.Get() != expectedDialog {
+				return
 			}
+			if expectedDialog == "" && (!tree.docks.visible(commitPaneID) || tree.git.commitTab.Get() != gitChangesTab) {
+				return
+			}
+			if expectedDialog == gitCommitDialogID && (w.commitDialog == nil || w.commitDialog.tree != tree) {
+				return
+			}
+			ref.Focus()
 		})
 	}
 }
@@ -385,13 +426,20 @@ func (w *workbench) submitCommitFromShortcut(tree *projectTree, ref *core.Ref, o
 		return
 	}
 	g := tree.git
+	if g.busy.Get() || g.savingCommit {
+		return
+	}
 	if g.commitMessageComposing && ref != nil {
 		g.commitPendingSubmit = true
 		g.commitPendingOp = operation
+		g.commitPendingDialog = w.openDialog.Get()
+		g.commitPendingRef = ref
 		ref.CommitComposition()
 		return
 	}
 	g.commitPendingSubmit = false
+	g.commitPendingDialog = ""
+	g.commitPendingRef = nil
 	w.gitCommit(tree, operation)
 }
 

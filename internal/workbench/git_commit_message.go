@@ -339,21 +339,36 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 	}
 	var selection core.TextRange
 	var composing bool
+	cx.Cleanup(func() {
+		composing = false
+		clearCommitComposition(g, ref)
+	})
 	onBlur := func() {
 		composing = false
-		g.commitMessageComposing = false
-		g.commitPendingSubmit = false
+		clearCommitComposition(g, ref)
 	}
 	onComposition := func(event core.Composition) {
 		composing = event.Composing
 		g.commitMessageComposing = event.Composing
 		if !event.Composing && g.commitPendingSubmit {
 			op := g.commitPendingOp
+			expectedDialog := g.commitPendingDialog
+			expectedModal := !frameless
 			g.commitPendingSubmit = false
+			g.commitPendingDialog = ""
+			g.commitPendingRef = nil
 			w.cx.Post(func() {
-				if w.project.Get() == tree {
-					w.gitCommit(tree, op)
+				if w.project.Get() != tree || w.closing.Get() || w.confirming || w.openDialog.Get() != expectedDialog {
+					return
 				}
+				if expectedModal {
+					if w.openDialog.Get() != gitCommitDialogID || w.commitDialog == nil || w.commitDialog.tree != tree {
+						return
+					}
+				} else if w.openDialog.Get() != "" || !tree.docks.visible(commitPaneID) || tree.git.commitTab.Get() != gitChangesTab {
+					return
+				}
+				w.gitCommit(tree, op)
 			})
 		}
 	}

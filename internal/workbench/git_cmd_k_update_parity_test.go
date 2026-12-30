@@ -456,3 +456,276 @@ func TestCmdTAndCtrlTUpdateProjectMergeRebaseEnterAndDontShowAgain(t *testing.T)
 		})
 	}
 }
+
+func assertNoBoundsOverlap(t *testing.T, names []string, boxes []core.Bounds) {
+	t.Helper()
+	const eps = 1.0
+	for i := 0; i < len(boxes); i++ {
+		for j := i + 1; j < len(boxes); j++ {
+			a, b := boxes[i], boxes[j]
+			overlapX := a.Origin.X < b.Origin.X+b.Size.Width-eps && b.Origin.X < a.Origin.X+a.Size.Width-eps
+			overlapY := a.Origin.Y < b.Origin.Y+b.Size.Height-eps && b.Origin.Y < a.Origin.Y+a.Size.Height-eps
+			if overlapX && overlapY {
+				t.Fatalf("controls %q (%v) and %q (%v) overlap", names[i], a, names[j], b)
+			}
+		}
+	}
+}
+
+func TestUpdateProjectEnterOnFocusedCancelAndReset(t *testing.T) {
+	t.Run("enter_on_focused_cancel_closes_without_pull_or_persisting_dont_show_again", func(t *testing.T) {
+		root, peer, _ := remoteGitFixture(t)
+		writeSearchFixture(t, peer, "remote_only.txt", "must not be pulled\n")
+		execGit(t, peer, "add", "remote_only.txt")
+		execGit(t, peer, "commit", "-qm", "Remote advance")
+		execGit(t, peer, "push", "-q", "origin", "main")
+		headBefore := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD"))
+
+		app := startLocalProject(t, root)
+		app.Resize(1200, 760)
+		app.WaitFor("id:git.head", uiWait)
+
+		app.Key("mod+t")
+		const dlg = "id:git-remote-dialog"
+		app.WaitFor(dlg+" >> text:Update Project", uiWait)
+		app.WaitUntil(uiWait, func() bool { return !app.Find("id:git-update.run").Props.Disabled })
+
+		// Check Don't show again, then move focus explicitly to Cancel and press Enter.
+		app.Press("id:git-update.hide")
+		app.Focus("id:git-update.cancel")
+		app.WaitUntil(uiWait, func() bool { return app.Find("id:git-update.cancel").Focused })
+		app.Key("Enter")
+		app.WaitForGone(dlg, uiWait)
+
+		if got := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD")); got != headBefore {
+			t.Fatalf("Enter on focused Cancel mutated HEAD from %q to %q", headBefore, got)
+		}
+		if app.Exists("id:notifications.balloon >> text:Project updated") {
+			t.Fatal("Enter on focused Cancel unexpectedly triggered Project updated")
+		}
+
+		// Don't show again must NOT have been persisted when cancelling: Cmd+T reopens the dialog.
+		app.Key("mod+t")
+		app.WaitFor(dlg+" >> text:Update Project", uiWait)
+		app.Key("Escape")
+		app.WaitForGone(dlg, uiWait)
+	})
+
+	t.Run("enter_on_focused_reset_triggers_reset_instead_of_pull", func(t *testing.T) {
+		root, peer, _ := remoteGitFixture(t)
+		writeSearchFixture(t, peer, "shared.txt", "remote tip\n")
+		execGit(t, peer, "commit", "-qam", "Remote tip")
+		execGit(t, peer, "push", "-q", "origin", "main")
+		writeSearchFixture(t, root, "local_only.txt", "local commit to drop\n")
+		execGit(t, root, "add", "local_only.txt")
+		execGit(t, root, "commit", "-qm", "Local only")
+
+		app := startLocalProject(t, root)
+		app.Resize(1200, 760)
+		app.WaitFor("id:git.head", uiWait)
+
+		app.Key("mod+t")
+		const dlg = "id:git-remote-dialog"
+		app.WaitFor(dlg+" >> text:Update Project", uiWait)
+		app.WaitUntil(uiWait, func() bool { return !app.Find("id:git-update.reset").Props.Disabled })
+
+		app.Focus("id:git-update.reset")
+		app.WaitUntil(uiWait, func() bool { return app.Find("id:git-update.reset").Focused })
+		app.Key("Enter")
+		waitAlert(t, app, "Reset to the Remote Branch")
+		app.WaitFor("text:Reset to origin/main", uiWait)
+
+		if got, want := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD")), strings.TrimSpace(execGit(t, peer, "rev-parse", "HEAD")); got != want {
+			t.Fatalf("Enter on focused Reset resulted in HEAD=%q, want remote tip %q", got, want)
+		}
+	})
+}
+
+func TestUpdateProjectFooterNarrowWindowAndRuntimeLocaleSwitch(t *testing.T) {
+	t.Run("narrow_520px_window_wraps_footer_without_overlap", func(t *testing.T) {
+		root, _, _ := remoteGitFixture(t)
+		app := startLocalProject(t, root)
+		app.Resize(520, 700)
+		app.Settle()
+		app.WaitFor("id:git.head", uiWait)
+
+		app.Key("mod+t")
+		const dlg = "id:git-remote-dialog"
+		app.WaitFor(dlg+" >> text:Update Project", uiWait)
+		app.WaitUntil(uiWait, func() bool { return !app.Find("id:git-update.run").Props.Disabled })
+
+		dlgBox := app.Find(dlg).Bounds()
+		names := []string{"hide", "reset", "cancel", "ok"}
+		boxes := []core.Bounds{
+			app.Find("id:git-update.hide").Bounds(),
+			app.Find("id:git-update.reset").Bounds(),
+			app.Find("id:git-update.cancel").Bounds(),
+			app.Find("id:git-update.run").Bounds(),
+		}
+		for i, box := range boxes {
+			assertWithinBounds(t, "narrow git-update."+names[i], box, dlgBox)
+		}
+		assertNoBoundsOverlap(t, names, boxes)
+
+		app.Key("Escape")
+		app.WaitForGone(dlg, uiWait)
+	})
+
+	t.Run("runtime_zh_Hans_to_en_switch_updates_title_width_and_avoids_overlap", func(t *testing.T) {
+		root, _, _ := remoteGitFixture(t)
+		var wb *workbench
+		app := startLocalProjectWithWorkbench(t, root, func(w *workbench) {
+			wb = w
+			w.cx.SetLocale("zh-Hans")
+		}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-Hans"}))
+		app.Resize(1240, 780)
+		app.Settle()
+		app.WaitFor("id:git.head", uiWait)
+
+		app.Key("mod+t")
+		const dlg = "id:git-remote-dialog"
+		app.WaitFor(dlg+" >> text:更新项目", uiWait)
+		app.WaitUntil(uiWait, func() bool { return !app.Find("id:git-update.run").Props.Disabled })
+		zhWidth := app.Find(dlg).Bounds().Size.Width
+
+		// Switch locale at runtime while Update Project dialog stays open.
+		app.Post(func() {
+			wb.language.Set("en")
+			wb.cx.SetLocale("en")
+		})
+		app.Settle()
+		app.WaitFor(dlg+" >> text:Update Project", uiWait)
+		app.WaitFor("id:git-update.reset >> text:Reset to the Remote Branch", uiWait)
+
+		dlgBox := app.Find(dlg).Bounds()
+		if dlgBox.Size.Width <= zhWidth {
+			t.Fatalf("Update Project dialog width did not expand after zh-Hans->en switch: zh=%v en=%v", zhWidth, dlgBox.Size.Width)
+		}
+		names := []string{"hide", "reset", "cancel", "ok"}
+		boxes := []core.Bounds{
+			app.Find("id:git-update.hide").Bounds(),
+			app.Find("id:git-update.reset").Bounds(),
+			app.Find("id:git-update.cancel").Bounds(),
+			app.Find("id:git-update.run").Bounds(),
+		}
+		for i, box := range boxes {
+			assertWithinBounds(t, "switched git-update."+names[i], box, dlgBox)
+		}
+		assertNoBoundsOverlap(t, names, boxes)
+		assertHorizontalOrder(t, names, boxes)
+
+		app.Key("Escape")
+		app.WaitForGone(dlg, uiWait)
+	})
+}
+
+func TestCommitIMECompositionUnmountModalCloseAndSubmitFlush(t *testing.T) {
+	t.Run("unmount_mid_composition_does_not_leave_cmd_enter_stuck", func(t *testing.T) {
+		root := t.TempDir()
+		initGitFixture(t, root)
+		writeSearchFixture(t, root, "a.txt", "v1\n")
+		execGit(t, root, "add", "a.txt")
+		execGit(t, root, "commit", "-qm", "Baseline")
+		writeSearchFixture(t, root, "a.txt", "v2\n")
+
+		var wb *workbench
+		app := startLocalProjectWithWorkbench(t, root, func(w *workbench) { wb = w })
+		app.WaitFor("id:git.head", uiWait)
+
+		app.Key("mod+k")
+		app.WaitFor("id:commit-tool-window", uiWait)
+		app.WaitFor("id:commit-changes >> text:a.txt", uiWait)
+
+		// Start IME composition, then switch commit tab (unmounts commitMessageField mid-composition).
+		app.Compose("id:commit.message", "tijiao")
+		app.Post(func() {
+			wb.project.Get().git.commitTab.Set(gitStashTab)
+		})
+		app.Settle()
+
+		// Reopen Commit tab via Cmd+K, enter a plain message, and verify Cmd+Enter commits cleanly.
+		app.Key("mod+k")
+		app.WaitFor("id:commit.message", uiWait)
+		app.WaitUntil(uiWait, func() bool { return app.Find("id:commit.message").Focused })
+		app.Clear("id:commit.message")
+		app.Type("id:commit.message", "Recovered after unmount")
+		app.Key("mod+enter")
+		app.WaitFor("id:notifications.balloon >> text:1 file committed: Recovered after unmount", uiWait)
+		if got := strings.TrimSpace(execGit(t, root, "log", "-1", "--format=%s")); got != "Recovered after unmount" {
+			t.Fatalf("HEAD subject = %q, want Recovered after unmount", got)
+		}
+	})
+
+	t.Run("closing_modal_mid_composition_cancels_deferred_submit", func(t *testing.T) {
+		root := t.TempDir()
+		initGitFixture(t, root)
+		writeSearchFixture(t, root, "a.txt", "v1\n")
+		execGit(t, root, "add", "a.txt")
+		execGit(t, root, "commit", "-qm", "Baseline")
+		writeSearchFixture(t, root, "a.txt", "v2\n")
+		headBefore := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD"))
+
+		var wb *workbench
+		app := startLocalProjectWithWorkbench(t, root, func(w *workbench) { wb = w })
+		app.WaitFor("id:git.head", uiWait)
+		app.Post(func() { wb.setProjectCommitSetting(root, commitNonModal, false) })
+		app.Settle()
+
+		app.Key("mod+k")
+		const dlg = "id:git-commit-dialog"
+		app.WaitFor(dlg, uiWait)
+		app.WaitFor(dlg+" >> id:commit.message", uiWait)
+		app.Compose(dlg+" >> id:commit.message", "draft")
+
+		// Close modal before any deferred commit can run; composition cleanup must clear pending state
+		// and no stale commit may occur.
+		app.Post(func() {
+			tree := wb.project.Get()
+			tree.git.commitPendingSubmit = true
+			tree.git.commitPendingOp = gitCommitLocal
+			tree.git.commitPendingDialog = gitCommitDialogID
+			tree.git.commitPendingRef = &tree.git.dialogMessageRef
+			wb.closeGitCommitDialog(tree)
+		})
+		app.Settle()
+		app.WaitForGone(dlg, uiWait)
+		if got := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD")); got != headBefore {
+			t.Fatalf("closing modal mid-composition still committed: HEAD=%q want %q", got, headBefore)
+		}
+	})
+
+	t.Run("commit_button_and_cmd_alt_k_flush_active_composition", func(t *testing.T) {
+		root, _, _ := remoteGitFixture(t)
+		writeSearchFixture(t, root, "shared.txt", "composed edit 1\n")
+
+		app := startLocalProject(t, root)
+		app.WaitFor("id:git.head", uiWait)
+		app.Key("mod+k")
+		app.WaitFor("id:commit-tool-window", uiWait)
+		app.WaitFor("id:commit-changes >> text:shared.txt", uiWait)
+
+		// Click Commit while IME composition is active -> flushes composition and commits.
+		app.Compose("id:commit.message", "IME button commit")
+		app.Press("id:commit.apply")
+		app.WaitFor("id:notifications.balloon >> text:1 file committed: IME button commit", uiWait)
+		if got := strings.TrimSpace(execGit(t, root, "log", "-1", "--format=%s")); got != "IME button commit" {
+			t.Fatalf("HEAD subject after button flush = %q, want IME button commit", got)
+		}
+		app.Press("id:notifications.balloon >> id:notifications.dismiss")
+		app.WaitForGone("id:notifications.balloon", uiWait)
+
+		// Invoke Cmd+Alt+K (Commit and Push…) while IME composition is active -> flushes and commits.
+		writeSearchFixture(t, root, "shared.txt", "composed edit 2\n")
+		app.Press("id:commit.refresh")
+		app.WaitFor("id:commit-changes >> text:shared.txt", uiWait)
+		app.Clear("id:commit.message")
+		app.Compose("id:commit.message", "IME shortcut commit push")
+		app.Key("mod+alt+k")
+		app.WaitFor("id:git-remote-dialog", uiWait)
+		if got := strings.TrimSpace(execGit(t, root, "log", "-1", "--format=%s")); got != "IME shortcut commit push" {
+			t.Fatalf("HEAD subject after Cmd+Alt+K flush = %q, want IME shortcut commit push", got)
+		}
+		app.Key("Escape")
+		app.WaitForGone("id:git-remote-dialog", uiWait)
+	})
+}

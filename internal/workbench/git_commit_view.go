@@ -420,7 +420,7 @@ func (w *workbench) commitButtonSized(cx *core.Scope, tree *projectTree, size ui
 		return tr.Commit()
 	}, Variant: ui.ButtonPrimary, Size: size, Disabled: g.busy.Get,
 		Style:   core.Style{CornerRadius: 4, MinWidth: core.Pt(minWidth), FlexShrink: core.NoShrink},
-		OnPress: func() { w.gitCommit(tree, gitCommitLocal) }}
+		OnPress: func() { w.submitCommitFromShortcut(tree, w.activeCommitMessageRef(tree), gitCommitLocal) }}
 }
 
 func (w *workbench) commitPushButton(cx *core.Scope, tree *projectTree) ui.Button {
@@ -436,5 +436,5 @@ func (w *workbench) commitPushButtonSized(cx *core.Scope, tree *projectTree, siz
 		return tr.GitCommitAndPush()
 	}, Variant: ui.ButtonOutline, Size: size,
 		Style: core.Style{CornerRadius: 4, MinWidth: core.Pt(minWidth), FlexShrink: core.Shrink(1)}, Disabled: g.busy.Get,
-		OnPress: func() { w.gitCommit(tree, gitCommitAndPush) }}
+		OnPress: func() { w.submitCommitFromShortcut(tree, w.activeCommitMessageRef(tree), gitCommitAndPush) }}
 }

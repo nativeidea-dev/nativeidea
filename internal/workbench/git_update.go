@@ -161,7 +161,7 @@ func (w *workbench) gitUpdateForm(cx *core.Scope, d *gitRemoteDialog, close func
 	tr := locales.For(cx)
 	rebase := core.NewSignal(cx, w.gitProjectSettings(d.tree.root.Path).rebaseOnUpdate())
 	hide := core.NewSignal(cx, false)
-	var cancelRef, resetRef core.Ref
+	var radioGroupRef, hideRef core.Ref
 	disabled := func() bool {
 		info := d.state.Get()
 		return d.disabled() || info == nil || info.Upstream.Name == ""
@@ -198,16 +198,13 @@ func (w *workbench) gitUpdateForm(cx *core.Scope, d *gitRemoteDialog, close func
 		w.confirmGitMerge(tr.GitResetUpstream(), tr.GitResetUpstreamPrompt(state.Head.Branch, state.Upstream.Name+"/"+state.Branch),
 			tr.GitResetUpstream(), true, func() { w.updateGitProject(d.tree, repo, d, state, false, true) })
 	}
-	cx.OnKeyWith("enter", core.KeyOptions{When: core.KeyNotEditing}, func() {
-		switch core.FocusedRef(cx) {
-		case &cancelRef:
-			close()
-		case &resetRef:
-			reset()
-		default:
-			run()
-		}
-	})
+	// KeyAuto lets focused buttons (Cancel, Reset to the Remote Branch, OK) and
+	// selects handle Enter natively, while FocusWithin bindings let Enter confirm
+	// Update Project directly when a radio option or the Don't show again
+	// checkbox holds focus.
+	cx.OnKeyWith("enter", core.KeyOptions{When: core.KeyAuto}, run)
+	cx.OnKeyWith("enter", core.KeyOptions{When: core.KeyNotEditing, FocusWithin: &radioGroupRef}, run)
+	cx.OnKeyWith("enter", core.KeyOptions{When: core.KeyNotEditing, FocusWithin: &hideRef}, run)
 	option := func(value bool, id, label string) core.Node {
 		return ui.Radio{
 			TestID:   id,
@@ -220,9 +217,11 @@ func (w *workbench) gitUpdateForm(cx *core.Scope, d *gitRemoteDialog, close func
 		}
 	}
 	return core.View{Style: core.Style{Gap: 14}, Children: []core.Node{
-		ui.RadioGroup{TestID: "git-update.type", Label: tr.GitUpdateType(), Style: core.Style{Gap: 10}, Children: []core.Node{
-			option(false, "git-update.merge", tr.GitUpdateMerge()),
-			option(true, "git-update.rebase", tr.GitUpdateRebase()),
+		core.View{Ref: &radioGroupRef, Children: []core.Node{
+			ui.RadioGroup{TestID: "git-update.type", Label: tr.GitUpdateType(), Style: core.Style{Gap: 10}, Children: []core.Node{
+				option(false, "git-update.merge", tr.GitUpdateMerge()),
+				option(true, "git-update.rebase", tr.GitUpdateRebase()),
+			}},
 		}},
 		core.Show{
 			When: func() bool {
@@ -237,14 +236,14 @@ func (w *workbench) gitUpdateForm(cx *core.Scope, d *gitRemoteDialog, close func
 				}
 			},
 		},
-		core.View{TestID: "git-update.footer", Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignCenter, Padding: core.Edges{Top: 4}}), Children: []core.Node{
-			core.View{Style: row.Merge(core.Style{Gap: 10, AlignItems: core.AlignCenter, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}), Children: []core.Node{
-				ui.Checkbox{TestID: "git-update.hide", Text: tr.GitUpdateDontShow(), Checked: hide.Get, OnChange: hide.Set, Disabled: d.disabled},
-				ui.Button{Ref: &resetRef, TestID: "git-update.reset", Text: tr.GitResetUpstream(), Variant: ui.ButtonOutline, Style: core.Style{CornerRadius: 4}, Disabled: disabled, OnPress: reset},
+		core.View{TestID: "git-update.footer", Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap, AlignItems: core.AlignCenter, Padding: core.Edges{Top: 4}}), Children: []core.Node{
+			core.View{Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap, AlignItems: core.AlignCenter, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}), Children: []core.Node{
+				ui.Checkbox{Ref: &hideRef, TestID: "git-update.hide", Text: tr.GitUpdateDontShow(), Checked: hide.Get, OnChange: hide.Set, Disabled: d.disabled},
+				ui.Button{TestID: "git-update.reset", Text: tr.GitResetUpstream(), Variant: ui.ButtonOutline, Style: core.Style{CornerRadius: 4}, Disabled: disabled, OnPress: reset},
 			}},
 			core.View{Style: fill},
 			core.View{Style: row.Merge(core.Style{Gap: 8, FlexShrink: core.NoShrink}), Children: []core.Node{
-				ui.Button{Ref: &cancelRef, TestID: "git-update.cancel", Text: tr.Cancel(), Variant: ui.ButtonOutline, Style: core.Style{MinWidth: core.Pt(68), CornerRadius: 4}, OnPress: close, Disabled: d.tree.git.busy.Get},
+				ui.Button{TestID: "git-update.cancel", Text: tr.Cancel(), Variant: ui.ButtonOutline, Style: core.Style{MinWidth: core.Pt(68), CornerRadius: 4}, OnPress: close, Disabled: d.tree.git.busy.Get},
 				ui.Button{TestID: "git-update.run", Text: tr.Ok(), Variant: ui.ButtonPrimary, Style: core.Style{MinWidth: core.Pt(68), CornerRadius: 4}, Disabled: disabled, OnPress: run},
 			}},
 		}},

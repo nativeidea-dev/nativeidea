@@ -110,6 +110,26 @@ func TestGitCommitAndUpdateProjectNativeMacOS(t *testing.T) {
 	win.WaitUntil(uiWait, func() bool { return !win.Find("id:git-update.run").Props.Disabled })
 	saveShot("nativeidea_update_project_dialog_zh.png")
 
+	// Verify runtime zh-Hans -> en language switch updates Update Project title & width with zero overlap.
+	app.Post(func() {
+		w.language.Set("en")
+		w.cx.SetLocale("en")
+	})
+	win.WaitFor("id:git-remote-dialog >> text:Update Project", uiWait)
+	win.WaitFor("id:git-update.reset >> text:Reset to the Remote Branch", uiWait)
+	assertNoBoundsOverlap(t, []string{"hide", "reset", "cancel", "ok"}, []core.Bounds{
+		win.Find("id:git-update.hide").Bounds(),
+		win.Find("id:git-update.reset").Bounds(),
+		win.Find("id:git-update.cancel").Bounds(),
+		win.Find("id:git-update.run").Bounds(),
+	})
+	saveShot("nativeidea_update_project_dialog_en_switched.png")
+	app.Post(func() {
+		w.language.Set("zh-Hans")
+		w.cx.SetLocale("zh-Hans")
+	})
+	win.WaitFor("id:git-remote-dialog >> text:更新项目", uiWait)
+
 	// Confirm Update Project with Enter.
 	win.Key("Enter")
 	win.WaitForGone("id:git-remote-dialog", uiWait)

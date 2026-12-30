@@ -150,7 +150,6 @@ func (w *workbench) fetchGitRemotes(tree *projectTree, repo *workspace.Folder, r
 }
 
 func (w *workbench) gitRemoteView(cx *core.Scope) core.Node {
-	tr := locales.For(cx)
 	close := func() {
 		if d := w.remoteDialog; d != nil && !d.tree.git.busy.Get() {
 			if d.edit.Get() != nil {
@@ -174,6 +173,7 @@ func (w *workbench) gitRemoteView(cx *core.Scope) core.Node {
 			}
 		},
 		TitleFunc: func() string {
+			tr := locales.For(cx)
 			d := w.remoteDialog
 			if d != nil {
 				if edit := d.edit.Get(); edit != nil {
@@ -221,6 +221,7 @@ func (w *workbench) gitRemoteView(cx *core.Scope) core.Node {
 				} else if d.kind == gitPullID {
 					width = 640
 				} else if d.kind == gitUpdateID {
+					tr := locales.For(cx)
 					p := cx.Palette()
 					font := core.Font{Size: bodySize}
 					footerWidth := core.Points(cx.MeasureText(tr.GitUpdateDontShow(), font).Width +
