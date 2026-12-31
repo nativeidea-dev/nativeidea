@@ -183,10 +183,17 @@ func (t *projectTree) enqueueJavaClassification(relPaths []string) {
 	if t.jvmPending == nil {
 		t.jvmPending = make(map[string]bool)
 	}
+	var layout workspace.JVMProjectLayout
+	if t.jvmLayout != nil {
+		layout = t.jvmLayout.GetUntracked()
+	}
 	enqueued := false
 	for _, raw := range relPaths {
 		key := t.projectRelPath(raw)
 		if key == "" || !strings.EqualFold(filepath.Ext(key), ".java") {
+			continue
+		}
+		if t.isExcludedFolderOrInside(key, layout) {
 			continue
 		}
 		if entry, ok := t.jvmFiles[key]; ok && entry.loaded {
@@ -308,6 +315,9 @@ func (t *projectTree) projectTreeJavaDisplayName(relPath, fileName string, layou
 	if _, inSrc := layout.IsInJVMSourceOrTestRoot(rel); !inSrc {
 		return fileName
 	}
+	if t.isExcludedFolderOrInside(rel, layout) {
+		return fileName
+	}
 	entry, ok := t.jvmFiles[rel]
 	if !ok || !entry.loaded {
 		t.enqueueJavaClassification([]string{rel})
@@ -364,7 +374,7 @@ func (t *projectTree) projectTreeJVMIcon(id string, folder bool, layout workspac
 		case "javadoc":
 			return icons.JavadocFolder, false
 		}
-		if containing == workspace.FolderRoleExcluded {
+		if containing == workspace.FolderRoleExcluded || t.isExcludedFolderOrInside(rel, layout) {
 			return icons.ExcludeRoot, true
 		}
 		if layout.IsJVMPackageFolder(rel) {
@@ -388,6 +398,9 @@ func (t *projectTree) projectTreeJVMIcon(id string, folder bool, layout workspac
 	}
 	srcRole, inSrc := layout.IsInJVMSourceOrTestRoot(rel)
 	if !inSrc {
+		return "", false
+	}
+	if t.isExcludedFolderOrInside(rel, layout) {
 		return "", false
 	}
 	entry, ok := t.jvmFiles[rel]

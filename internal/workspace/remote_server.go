@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -83,6 +84,49 @@ type remoteRPCResponse struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
+}
+
+type remoteRPCError struct {
+	code    int
+	message string
+	target  error
+}
+
+func (e *remoteRPCError) Error() string {
+	return fmt.Sprintf("remote Go service error %d: %s", e.code, e.message)
+}
+
+func (e *remoteRPCError) Unwrap() error {
+	return e.target
+}
+
+// ConnectRemoteGoServerStream connects to an already-running remote workbench
+// service over a framed JSON-RPC stream pair (e.g. an in-process remoteserver.Serve
+// connected via io.Pipe) and initializes the session.
+func ConnectRemoteGoServerStream(ctx context.Context, stdin io.WriteCloser, stdout io.Reader) (*RemoteGoServer, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	server := &RemoteGoServer{
+		stdin:   stdin,
+		stdout:  bufio.NewReader(stdout),
+		context: ctx,
+		nextID:  1,
+		pending: make(map[uint64]chan remoteResponseResult),
+	}
+	go server.readResponses()
+	var info remoteserver.ServerInfo
+	if err := server.invoke(ctx, "initialize", map[string]string{"clientVersion": remoteserver.Version}, &info); err != nil {
+		server.abort()
+		return nil, fmt.Errorf("initialize remote Go service: %w", err)
+	}
+	server.serverInfo = info
+	server.stopOnCancel = context.AfterFunc(ctx, server.abort)
+	if err := ctx.Err(); err != nil {
+		server.abort()
+		return nil, err
+	}
+	return server, nil
 }
 
 // ServerInfo returns the version and platform reported by the remote service.
@@ -775,7 +819,11 @@ func (s *RemoteGoServer) invoke(ctx context.Context, method string, params, resu
 			return errors.New("remote Go service returned a mismatched JSON-RPC response")
 		}
 		if response.Error != nil {
-			return fmt.Errorf("remote Go service error %d: %s", response.Error.Code, response.Error.Message)
+			var target error
+			if response.Error.Code == remoteserver.ErrorCodeNotExist {
+				target = fs.ErrNotExist
+			}
+			return &remoteRPCError{code: response.Error.Code, message: response.Error.Message, target: target}
 		}
 		if result != nil {
 			if err := json.Unmarshal(response.Result, result); err != nil {

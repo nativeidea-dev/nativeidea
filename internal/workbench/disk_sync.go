@@ -173,17 +173,21 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 	}
 	var localDirs []dirCheck
 	seenDirs := make(map[string]bool)
+	var batchSeq uint64
 	addLocalDir := func(clean string) {
 		if seenDirs[clean] {
 			return
 		}
 		seenDirs[clean] = true
-		tree.reads[clean]++
+		if batchSeq == 0 {
+			batchSeq = tree.nextBatchReadSeq()
+		}
+		tree.reads[clean] = batchSeq
 		var prevEntries []fs.DirEntry
 		if prev := tree.dirs[clean]; prev != nil {
 			prevEntries = prev.Entries
 		}
-		localDirs = append(localDirs, dirCheck{path: clean, id: tree.reads[clean], entries: prevEntries})
+		localDirs = append(localDirs, dirCheck{path: clean, id: batchSeq, entries: prevEntries})
 	}
 	for _, name := range tree.expanded.Get() {
 		clean, ok := isLocalProjectDirPath(tree, name)
@@ -197,6 +201,13 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 	}
 	if forced {
 		addLocalDir(".")
+	}
+
+	compactFolders := w.projectCompactFolders.Get()
+	layout := tree.jvmLayout.GetUntracked()
+	var cachedDirs map[string]bool
+	if compactFolders {
+		cachedDirs = tree.snapshotCachedDirKeys()
 	}
 
 	var gitRoots []string
@@ -214,8 +225,10 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 	}
 
 	var protected map[string]bool
+	var remoteSeq uint64
 	if tree.remote != nil {
 		protected = tree.remoteProtectedDocuments()
+		remoteSeq = tree.remote.nextSyncSeq()
 	}
 	var checks []diskCheck
 	seen := make(map[*document]bool)
@@ -235,13 +248,17 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 		// Refresh directories before reading open tabs so remote projects load
 		// updated remote directory caches before ReadEditorCurrent runs.
 		var dirResults []dirBatchResult
+		listed := make(map[string]bool, len(localDirs))
+		for _, dc := range localDirs {
+			listed[dc.path] = true
+		}
 		for _, dc := range localDirs {
 			if tree.ctx.Err() != nil {
 				return
 			}
 			var err error
 			if tree.remote != nil {
-				err = tree.remote.loadDirectory(tree.ctx, filepath.ToSlash(dc.path), protected)
+				err = tree.remote.loadDirectoryWithSeq(tree.ctx, filepath.ToSlash(dc.path), protected, remoteSeq)
 			}
 			var dir *workspace.Folder
 			if err == nil {
@@ -251,6 +268,9 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 				continue
 			}
 			dirResults = append(dirResults, dirBatchResult{path: dc.path, id: dc.id, dir: dir, err: err})
+			if err == nil && compactFolders {
+				dirResults = append(dirResults, tree.readCompactChildrenInBatch(dc.path, dir, batchSeq, remoteSeq, layout, protected, cachedDirs, listed)...)
+			}
 		}
 		results := make([]result, 0, len(checks))
 		for _, check := range checks {

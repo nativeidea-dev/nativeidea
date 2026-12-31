@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -33,6 +34,10 @@ const (
 	maxProjectFile      = 16 << 20
 	maxDirectoryEntries = 10000
 	remoteWatchInterval = 500 * time.Millisecond
+
+	// ErrorCodeNotExist is the JSON-RPC server error code returned when a
+	// remote filesystem operation fails with fs.ErrNotExist.
+	ErrorCodeNotExist = -32004
 )
 
 var errRemoteSymbolicLink = errors.New("remote project paths cannot cross symbolic links")
@@ -88,6 +93,14 @@ type rpcResponse struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+}
+
+func rpcErrorFromErr(err error) *rpcError {
+	code := -32000
+	if errors.Is(err, fs.ErrNotExist) {
+		code = ErrorCodeNotExist
+	}
+	return &rpcError{Code: code, Message: err.Error()}
 }
 
 type serviceState struct {
@@ -280,7 +293,7 @@ func (s *serviceState) handleRPCRequest(ctx context.Context, request rpcRequest)
 		}
 		entries, err := s.listDirectory(params.Path)
 		if err != nil {
-			response.Error = &rpcError{Code: -32000, Message: err.Error()}
+			response.Error = rpcErrorFromErr(err)
 			break
 		}
 		response.Result = entries
@@ -295,7 +308,7 @@ func (s *serviceState) handleRPCRequest(ctx context.Context, request rpcRequest)
 		}
 		entries, err := s.waitForDirectoryChange(ctx, params.Path, params.SnapshotHash)
 		if err != nil {
-			response.Error = &rpcError{Code: -32000, Message: err.Error()}
+			response.Error = rpcErrorFromErr(err)
 			break
 		}
 		response.Result = entries
@@ -309,7 +322,7 @@ func (s *serviceState) handleRPCRequest(ctx context.Context, request rpcRequest)
 		}
 		content, err := s.readFile(params.Path)
 		if err != nil {
-			response.Error = &rpcError{Code: -32000, Message: err.Error()}
+			response.Error = rpcErrorFromErr(err)
 			break
 		}
 		response.Result = content

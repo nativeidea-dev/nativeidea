@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -667,5 +669,58 @@ func TestRemoteGoServerInfoRejectsMismatchedVersionAndPlatform(t *testing.T) {
 	valid.GOARCH = "amd64"
 	if err := validateRemoteGoServerInfo(valid, target); err == nil || !strings.Contains(err.Error(), "reports") {
 		t.Fatalf("mismatched platform error = %v", err)
+	}
+}
+
+func TestRemoteServerStreamPreservesErrNotExistOverRPC(t *testing.T) {
+	projectRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectRoot, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clientToServerR, clientToServerW := io.Pipe()
+	serverToClientR, serverToClientW := io.Pipe()
+	serveDone := make(chan error, 1)
+	go func() {
+		defer serverToClientW.Close()
+		serveDone <- remoteserver.Serve(clientToServerR, serverToClientW)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	server, err := ConnectRemoteGoServerStream(ctx, clientToServerW, serverToClientR)
+	if err != nil {
+		t.Fatalf("connect in-process remote stream: %v", err)
+	}
+	defer func() {
+		_ = server.Close()
+		_ = clientToServerR.Close()
+		_ = serverToClientR.Close()
+		<-serveDone
+	}()
+
+	if _, err := server.OpenProject(ctx, projectRoot); err != nil {
+		t.Fatalf("open remote project: %v", err)
+	}
+	if _, err := server.ListDirectory(ctx, "target"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("ListDirectory(missing) error = %v, want errors.Is(_, fs.ErrNotExist)", err)
+	}
+	if _, err := server.ReadFile(ctx, "target/App.class"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("ReadFile(missing) error = %v, want errors.Is(_, fs.ErrNotExist)", err)
+	}
+	if _, err := server.ListDirectory(ctx, "main.go"); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("ListDirectory(file) error = %v, want non-NotExist error", err)
+	}
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		noPerm := filepath.Join(projectRoot, "noperm")
+		if err := os.Mkdir(noPerm, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(noPerm, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(noPerm, 0o700) })
+		if _, err := server.ListDirectory(ctx, "noperm"); err == nil || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("ListDirectory(noperm) error = %v, want non-NotExist permission error", err)
+		}
 	}
 }

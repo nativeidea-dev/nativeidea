@@ -51,6 +51,12 @@ type remoteProjectSession struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	watches      map[string]context.CancelFunc
+	watchTokens  map[string]uint64
+	nextWatchTok uint64
+	syncSeq      uint64
+	dirSyncSeq   map[string]uint64
+	dirPrunedSeq map[string]uint64
+	dirSnapshots map[string]string
 	trusted      bool
 	trustKnown   bool
 	protected    map[string]bool
@@ -687,12 +693,108 @@ func (s *remoteProjectSession) materialize(ctx context.Context, protected map[st
 	return s.loadDirectory(ctx, ".", protected)
 }
 
+func normalizeRemoteDirPath(directory string) string {
+	cleaned := pathpkg.Clean(filepath.ToSlash(strings.TrimSpace(directory)))
+	if cleaned == "" || cleaned == "/" {
+		return "."
+	}
+	return cleaned
+}
+
+func (s *remoteProjectSession) nextSyncSeq() uint64 {
+	s.mu.Lock()
+	s.syncSeq++
+	seq := s.syncSeq
+	s.mu.Unlock()
+	return seq
+}
+
+func (s *remoteProjectSession) isStaleSyncSeqLocked(dirKey string, seq uint64) bool {
+	if seq == 0 {
+		return false
+	}
+	if last := s.dirSyncSeq[dirKey]; last > 0 && seq <= last {
+		return true
+	}
+	if len(s.dirPrunedSeq) == 0 || dirKey == "." || dirKey == "" {
+		return false
+	}
+	for cur := dirKey; cur != "" && cur != "."; {
+		if pruned := s.dirPrunedSeq[cur]; pruned > 0 && seq <= pruned {
+			return true
+		}
+		slash := strings.LastIndexByte(cur, '/')
+		if slash <= 0 {
+			break
+		}
+		cur = cur[:slash]
+	}
+	return false
+}
+
+func (s *remoteProjectSession) recordDirPrunedLocked(dirKey string, seq uint64) {
+	if dirKey == "" || dirKey == "." {
+		return
+	}
+	if s.dirPrunedSeq == nil {
+		s.dirPrunedSeq = make(map[string]uint64)
+	}
+	if seq > 0 {
+		for existingPath, existingSeq := range s.dirPrunedSeq {
+			if existingSeq <= seq && pathEqualsOrDescendant(existingPath, dirKey) {
+				delete(s.dirPrunedSeq, existingPath)
+			}
+		}
+		if seq > s.dirPrunedSeq[dirKey] {
+			s.dirPrunedSeq[dirKey] = seq
+		}
+	}
+	for snapPath := range s.dirSnapshots {
+		if pathEqualsOrDescendant(snapPath, dirKey) {
+			delete(s.dirSnapshots, snapPath)
+		}
+	}
+}
+
+func (s *remoteProjectSession) matchesSyncedSnapshot(dirKey, snapshotHash string) bool {
+	if snapshotHash == "" {
+		return false
+	}
+	s.syncMu.Lock()
+	matched := s.dirSnapshots[dirKey] == snapshotHash
+	s.syncMu.Unlock()
+	return matched
+}
+
 func (s *remoteProjectSession) loadDirectory(ctx context.Context, directory string, protected map[string]bool) error {
-	entries, err := s.server.ListDirectory(ctx, directory)
+	return s.loadDirectoryWithSeq(ctx, directory, protected, s.nextSyncSeq())
+}
+
+func (s *remoteProjectSession) loadDirectoryWithSeq(ctx context.Context, directory string, protected map[string]bool, seq uint64) error {
+	if seq == 0 {
+		seq = s.nextSyncSeq()
+	}
+	dirKey := normalizeRemoteDirPath(directory)
+	s.syncMu.Lock()
+	stale := s.isStaleSyncSeqLocked(dirKey, seq)
+	s.syncMu.Unlock()
+	if stale {
+		return nil
+	}
+	entries, err := s.server.ListDirectory(ctx, dirKey)
 	if err != nil {
+		if dirKey != "." && errors.Is(err, fs.ErrNotExist) {
+			s.syncMu.Lock()
+			if !s.isStaleSyncSeqLocked(dirKey, seq) {
+				s.recordDirPrunedLocked(dirKey, seq)
+				s.cancelWatchesUnder(dirKey)
+			}
+			s.syncMu.Unlock()
+		}
 		return err
 	}
-	return s.syncDirectory(ctx, directory, entries, protected)
+	_, err = s.syncDirectoryWithSeq(ctx, dirKey, entries, protected, seq, false)
+	return err
 }
 
 func remoteCacheRelative(name string) (string, error) {
@@ -768,24 +870,51 @@ func (s *remoteProjectSession) attach(tree *projectTree) {
 }
 
 func (s *remoteProjectSession) startWatch(tree *projectTree, directory string) {
+	dirKey := normalizeRemoteDirPath(directory)
 	s.mu.Lock()
-	if s.closed || s.ctx == nil || s.watches[directory] != nil {
+	if s.closed || s.ctx == nil || s.watches[dirKey] != nil {
 		s.mu.Unlock()
 		return
 	}
+	if s.watches == nil {
+		s.watches = make(map[string]context.CancelFunc)
+	}
+	if s.watchTokens == nil {
+		s.watchTokens = make(map[string]uint64)
+	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	s.watches[directory] = cancel
+	s.nextWatchTok++
+	token := s.nextWatchTok
+	s.watches[dirKey] = cancel
+	s.watchTokens[dirKey] = token
 	s.mu.Unlock()
 	go func() {
-		err := s.server.WatchDirectory(ctx, directory, func(entries []remoteserver.DirectoryEntry) {
+		defer func() {
+			s.mu.Lock()
+			if s.watchTokens[dirKey] == token {
+				delete(s.watches, dirKey)
+				delete(s.watchTokens, dirKey)
+			}
+			s.mu.Unlock()
+		}()
+		err := s.server.WatchDirectory(ctx, dirKey, func(entries []remoteserver.DirectoryEntry) {
+			watchSeq := s.nextSyncSeq()
+			incomingHash := remoteserver.DirectorySnapshotHash(entries)
+			if s.matchesSyncedSnapshot(dirKey, incomingHash) {
+				return
+			}
 			tree.w.cx.Post(func() {
 				if tree.w.project.Get() != tree || tree.ctx.Err() != nil {
 					return
 				}
 				protected := tree.remoteProtectedDocuments()
 				go func() {
-					if err := s.syncDirectory(ctx, directory, entries, protected); err != nil {
+					applied, err := s.syncDirectoryWithSeq(ctx, dirKey, entries, protected, watchSeq, true)
+					if err != nil {
 						s.reportWatchError(tree, err)
+						return
+					}
+					if !applied {
 						return
 					}
 					tree.w.cx.Post(func() {
@@ -797,27 +926,52 @@ func (s *remoteProjectSession) startWatch(tree *projectTree, directory string) {
 			})
 		})
 		if err != nil && ctx.Err() == nil {
+			if dirKey != "." && errors.Is(err, fs.ErrNotExist) {
+				return
+			}
 			s.reportWatchError(tree, err)
 		}
 	}()
 }
 
 func (s *remoteProjectSession) syncDirectory(ctx context.Context, directory string, entries []remoteserver.DirectoryEntry, protected map[string]bool) error {
+	_, err := s.syncDirectoryWithSeq(ctx, directory, entries, protected, s.nextSyncSeq(), false)
+	return err
+}
+
+func (s *remoteProjectSession) syncDirectoryWithSeq(ctx context.Context, directory string, entries []remoteserver.DirectoryEntry, protected map[string]bool, seq uint64, skipIfSnapshotUnchanged bool) (bool, error) {
+	dirKey := normalizeRemoteDirPath(directory)
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return false, nil
+	}
+	if s.isStaleSyncSeqLocked(dirKey, seq) {
+		return false, nil
+	}
+	snapshotHash := remoteserver.DirectorySnapshotHash(entries)
+	if skipIfSnapshotUnchanged && s.dirSnapshots[dirKey] == snapshotHash {
+		return false, nil
+	}
 	root, err := os.OpenRoot(s.cacheRoot)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer root.Close()
 	directoryPath := "."
-	if directory != "." {
-		directoryPath, err = remoteCacheRelative(directory)
+	if dirKey != "." {
+		directoryPath, err = remoteCacheRelative(dirKey)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := root.MkdirAll(directoryPath, 0o700); err != nil {
-			return err
+			return false, err
 		}
 	}
 	remoteNames := make(map[string]bool, len(entries))
@@ -825,17 +979,17 @@ func (s *remoteProjectSession) syncDirectory(ctx context.Context, directory stri
 	remoteDirectories := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		remoteNames[entry.Name] = true
 		relative, err := remoteCacheRelative(entry.Path)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if entry.IsDir {
 			remoteDirectories[entry.Name] = true
 			if err := root.MkdirAll(relative, 0o700); err != nil {
-				return err
+				return false, err
 			}
 			continue
 		}
@@ -850,7 +1004,7 @@ func (s *remoteProjectSession) syncDirectory(ctx context.Context, directory stri
 			s.mu.Unlock()
 			content, err := s.server.ReadFile(ctx, entry.Path)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
+				return false, err
 			}
 			changed := errors.Is(err, fs.ErrNotExist) && baseline != ""
 			if err == nil {
@@ -873,10 +1027,10 @@ func (s *remoteProjectSession) syncDirectory(ctx context.Context, directory stri
 		}
 		content, err := s.server.ReadFile(ctx, entry.Path)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := writeRemoteCacheFile(root, relative, content.Data); err != nil {
-			return err
+			return false, err
 		}
 		s.mu.Lock()
 		s.baselines[entry.Path] = content.SHA256
@@ -884,25 +1038,26 @@ func (s *remoteProjectSession) syncDirectory(ctx context.Context, directory stri
 	}
 	localEntries, err := fs.ReadDir(root.FS(), filepath.ToSlash(directoryPath))
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, entry := range localEntries {
 		if !remoteNames[entry.Name()] {
-			entryPath := pathpkg.Join(directory, entry.Name())
+			entryPath := pathpkg.Join(dirKey, entry.Name())
 			if protected[entryPath] || entry.IsDir() && hasProtectedDescendant(protected, entryPath) {
 				continue
 			}
 			if entry.IsDir() {
+				s.recordDirPrunedLocked(entryPath, seq)
 				s.cancelWatchesUnder(entryPath)
 			}
 			if err := root.RemoveAll(filepath.Join(directoryPath, entry.Name())); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
 	prefix := ""
-	if directory != "." {
-		prefix = strings.TrimSuffix(directory, "/") + "/"
+	if dirKey != "." {
+		prefix = strings.TrimSuffix(dirKey, "/") + "/"
 	}
 	s.mu.Lock()
 	for remotePath := range s.baselines {
@@ -920,7 +1075,17 @@ func (s *remoteProjectSession) syncDirectory(ctx context.Context, directory stri
 		}
 	}
 	s.mu.Unlock()
-	return nil
+	if s.dirSyncSeq == nil {
+		s.dirSyncSeq = make(map[string]uint64)
+	}
+	if s.dirSnapshots == nil {
+		s.dirSnapshots = make(map[string]string)
+	}
+	if seq > s.dirSyncSeq[dirKey] {
+		s.dirSyncSeq[dirKey] = seq
+	}
+	s.dirSnapshots[dirKey] = snapshotHash
+	return true, nil
 }
 
 func hasProtectedDescendant(protected map[string]bool, directory string) bool {
@@ -1130,13 +1295,15 @@ func (s *remoteProjectSession) close() {
 }
 
 func (s *remoteProjectSession) cancelWatchesUnder(directory string) {
-	prefix := strings.TrimSuffix(directory, "/") + "/"
+	dirKey := normalizeRemoteDirPath(directory)
+	prefix := strings.TrimSuffix(dirKey, "/") + "/"
 	s.mu.Lock()
 	var cancel []context.CancelFunc
 	for path, stop := range s.watches {
-		if strings.HasPrefix(path, prefix) {
+		if path == dirKey || strings.HasPrefix(path, prefix) {
 			cancel = append(cancel, stop)
 			delete(s.watches, path)
+			delete(s.watchTokens, path)
 		}
 	}
 	s.mu.Unlock()
