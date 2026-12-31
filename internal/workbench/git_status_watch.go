@@ -218,8 +218,12 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 	ctx, cancel := context.WithCancel(cx.Context())
 	cx.Cleanup(cancel)
 
+	watchInterval := w.gitStatusWatchIntervalForTest
+	if watchInterval <= 0 {
+		watchInterval = gitStatusWatchInterval
+	}
 	go func() {
-		ticker := time.NewTicker(gitStatusWatchInterval)
+		ticker := time.NewTicker(watchInterval)
 		defer ticker.Stop()
 
 		var (
@@ -228,6 +232,7 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 			lastExpanded    []string
 			lastDirMtime    map[string]int64
 			lastFingerprint time.Time
+			lastSyncGen     = tree.focusGitMeta.syncedGen()
 			bgTicks         int
 		)
 		for {
@@ -283,10 +288,11 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 				tree.focusGitMeta.reset()
 				continue
 			}
+			curSyncGen := tree.focusGitMeta.syncedGen()
 			gitMetaHash := computeGitMetadataFingerprint(roots)
 			metaHash, dirMtime := computeGitWatchFingerprintWithMeta(tree.root.Path, gitMetaHash, expanded)
 			lastFingerprint = time.Now()
-			if !haveBaseline || !slices.Equal(expanded, lastExpanded) {
+			if !haveBaseline || !slices.Equal(expanded, lastExpanded) || curSyncGen != lastSyncGen {
 				if !haveBaseline {
 					tree.focusGitMeta.seedIfUnset(gitMetaHash)
 				}
@@ -294,6 +300,7 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 				lastMetaHash = metaHash
 				lastExpanded = expanded
 				lastDirMtime = dirMtime
+				lastSyncGen = curSyncGen
 				continue
 			}
 			if metaHash == lastMetaHash {
@@ -316,11 +323,11 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 			lastDirMtime = dirMtime
 			tree.focusGitMeta.update(gitMetaHash)
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree || !w.gitIntegrationEnabled() || g.busy.Get() {
+				if ctx.Err() != nil || !w.gitIntegrationEnabled() || g.busy.Get() {
 					return
 				}
 				cx.Batch(func() {
-					if len(changedDirs) > 0 {
+					if len(changedDirs) > 0 && w.project.Get() == tree {
 						tree.readDirsBatch(changedDirs)
 					}
 					if tree.javaHierarchy != nil {
@@ -341,12 +348,26 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 }
 
 func readBoundedFile(p string, maxBytes int64) ([]byte, error) {
+	info, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fs.ErrInvalid
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
+func isSafeGitRefPath(refPath string) bool {
+	return strings.HasPrefix(refPath, "refs/") &&
+		!strings.Contains(refPath, "\\") &&
+		fs.ValidPath(refPath) &&
+		filepath.IsLocal(filepath.FromSlash(refPath))
 }
 
 // resolveGitCommonDir resolves a linked worktree's shared git common directory
@@ -356,14 +377,20 @@ func resolveGitCommonDir(gitDir string) string {
 	if err != nil {
 		return gitDir
 	}
-	target := strings.TrimSpace(string(data))
-	if target == "" {
+	line, _, _ := strings.Cut(string(data), "\n")
+	target := strings.TrimSpace(line)
+	if target == "" || strings.ContainsRune(target, 0) {
 		return gitDir
 	}
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(gitDir, target)
 	}
-	return filepath.Clean(target)
+	clean := filepath.Clean(target)
+	info, err := os.Stat(clean)
+	if err != nil || !info.IsDir() {
+		return gitDir
+	}
+	return clean
 }
 
 func computeGitMetadataFingerprint(repoRoots []string) uint64 {
@@ -402,11 +429,12 @@ func computeGitMetadataFingerprint(repoRoots []string) uint64 {
 			// Read bounded HEAD to follow symbolic refs (e.g. git reset --soft HEAD~1
 			// updates refs/heads/<branch> without touching index or HEAD).
 			if headRaw, err := readBoundedFile(filepath.Join(gitDir, "HEAD"), 256); err == nil {
-				headLine := strings.TrimSpace(string(headRaw))
+				headLine, _, _ := strings.Cut(string(headRaw), "\n")
+				headLine = strings.TrimSpace(headLine)
 				_, _ = h.Write([]byte("headval:" + repo + ":" + headLine))
 				if refPath, ok := strings.CutPrefix(headLine, "ref:"); ok {
 					refPath = strings.TrimSpace(refPath)
-					if refPath != "" {
+					if isSafeGitRefPath(refPath) {
 						relRef := filepath.FromSlash(refPath)
 						statAndHashSmallRef("gitref:common:"+repo+":"+refPath, filepath.Join(commonDir, relRef))
 						if commonDir != gitDir {
@@ -476,24 +504,34 @@ func computeGitWatchFingerprintWithMeta(projectRoot string, gitMetaHash uint64, 
 
 func resolveGitMetadataDir(repoRoot string) string {
 	dotGit := filepath.Join(repoRoot, ".git")
-	info, err := os.Stat(dotGit)
+	info, err := os.Lstat(dotGit)
 	if err != nil {
 		return ""
 	}
 	if info.IsDir() {
 		return dotGit
 	}
-	data, err := os.ReadFile(dotGit)
+	if info.Mode()&os.ModeSymlink != 0 {
+		if targetInfo, err := os.Stat(dotGit); err == nil && targetInfo.IsDir() {
+			return dotGit
+		}
+		return ""
+	}
+	if !info.Mode().IsRegular() {
+		return ""
+	}
+	data, err := readBoundedFile(dotGit, 4096)
 	if err != nil {
 		return ""
 	}
-	line := strings.TrimSpace(string(data))
+	line, _, _ := strings.Cut(string(data), "\n")
+	line = strings.TrimSpace(line)
 	target, ok := strings.CutPrefix(line, "gitdir:")
 	if !ok {
 		return ""
 	}
 	target = strings.TrimSpace(target)
-	if target == "" {
+	if target == "" || strings.ContainsRune(target, 0) {
 		return ""
 	}
 	if !filepath.IsAbs(target) {

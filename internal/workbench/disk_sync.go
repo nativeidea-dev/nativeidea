@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base/editor"
@@ -19,9 +20,18 @@ import (
 )
 
 type focusGitMetaState struct {
-	mu    sync.Mutex
-	ready bool
-	hash  uint64
+	mu      sync.Mutex
+	ready   bool
+	hash    uint64
+	syncGen atomic.Uint64
+}
+
+func (s *focusGitMetaState) markSynced() {
+	s.syncGen.Add(1)
+}
+
+func (s *focusGitMetaState) syncedGen() uint64 {
+	return s.syncGen.Load()
 }
 
 func (s *focusGitMetaState) isReady() bool {
@@ -144,6 +154,7 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 	}
 	tree.syncing = true
 	if forced {
+		tree.focusGitMeta.markSynced()
 		tree.git.refresh.Update(func(n uint64) uint64 { return n + 1 })
 		tree.todo.invalidate()
 		if tree.javaHierarchy != nil {
@@ -271,6 +282,7 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 					dirsChanged, rootChanged = tree.applyDirBatchResults(dirResults)
 				}
 				if !forced && (tabsChanged || dirsChanged || gitMetaChanged) {
+					tree.focusGitMeta.markSynced()
 					tree.git.refresh.Update(func(n uint64) uint64 { return n + 1 })
 					tree.todo.invalidate()
 					if tree.javaHierarchy != nil {

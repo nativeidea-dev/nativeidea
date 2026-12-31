@@ -691,3 +691,179 @@ func TestFocusRegainDetectsUnexpandedSubdirExternalEditAndNoOpStaysZeroWrites(t 
 		t.Fatalf("expected focus loss to cancel deferred unexpanded check, but git.refresh changed %d -> %d", gitBefore, gitAfter)
 	}
 }
+
+func TestComputeGitMetadataFingerprintRefValidationAndCommonDir(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside.txt")
+	if err := os.WriteFile(outside, []byte("secret-v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(base, "a", "b", "repo")
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.MkdirAll(gitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	unsafeRefs := []string{
+		"ref: ../../../outside.txt\n",
+		"ref: refs/../../../../outside.txt\n",
+		"ref: refs\\heads\\main\n",
+		"ref: /etc/passwd\n",
+		"ref: HEAD\n",
+	}
+	for _, headVal := range unsafeRefs {
+		if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte(headVal), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(outside, []byte("secret-v1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fp1 := computeGitMetadataFingerprint([]string{repo})
+		if err := os.WriteFile(outside, []byte("secret-v2-changed-size\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fp2 := computeGitMetadataFingerprint([]string{repo})
+		if fp1 != fp2 {
+			t.Fatalf("unsafe HEAD %q caused outside file to affect fingerprint", strings.TrimSpace(headVal))
+		}
+	}
+
+	// resolveGitCommonDir rejects NUL bytes and non-directory targets, falling back to gitDir.
+	for _, badCommon := range []string{
+		"../nonexistent-dir\n",
+		"../../../outside.txt\n",
+		"../dir\x00evil\n",
+		"\nsecond-line\n",
+	} {
+		if err := os.WriteFile(filepath.Join(gitDir, "commondir"), []byte(badCommon), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := resolveGitCommonDir(gitDir); got != gitDir {
+			t.Fatalf("resolveGitCommonDir(%q) = %q, want fallback %q", badCommon, got, gitDir)
+		}
+	}
+
+	// First-line valid directory in commondir resolves cleanly even with trailing lines.
+	commonTarget := filepath.Join(base, "shared-git")
+	if err := os.MkdirAll(commonTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "commondir"), []byte(commonTarget+"\nignored-second-line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveGitCommonDir(gitDir); got != commonTarget {
+		t.Fatalf("resolveGitCommonDir(valid multi-line) = %q, want %q", got, commonTarget)
+	}
+}
+
+func TestFocusRegainBackgroundProjectTabDetectsExternalGitChanges(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless host controls project tabs and lifecycle directly")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+
+	makeRepo := func(name string) string {
+		r, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		runGitCmdForTest(t, r, "init", "-b", "main")
+		runGitCmdForTest(t, r, "config", "user.name", "Test User")
+		runGitCmdForTest(t, r, "config", "user.email", "test@example.com")
+		if err := os.WriteFile(filepath.Join(r, name+".txt"), []byte("hello "+name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitCmdForTest(t, r, "add", ".")
+		runGitCmdForTest(t, r, "commit", "-m", "init "+name)
+		return r
+	}
+	repoA := makeRepo("alpha")
+	repoB := makeRepo("beta")
+
+	activeEnv := core.Environment{
+		OS:        core.OSWindows,
+		Idiom:     core.IdiomDesktop,
+		Locale:    "en",
+		Lifecycle: core.LifecycleActive,
+	}
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		w = newWorkbench(cx)
+		w.gitStatusWatchIntervalForTest = 40 * time.Millisecond
+		w.setProjectTrust(repoA, true, false)
+		w.setProjectTrust(repoB, true, false)
+		w.openProject(repoA)
+		return w.view()
+	}, nsgotest.Size(1120, 760), nsgotest.Environment(activeEnv))
+
+	app.WaitFor("id:folder-entries >> text:alpha.txt", uiWait)
+	app.WaitFor("id:git.branch >> text:main", uiWait)
+
+	var tabA *projectTab
+	postSyncTest(app, func() {
+		tabs := w.projectTabs.Get()
+		if len(tabs) > 0 {
+			tabA = tabs[0]
+		}
+	})
+	if tabA == nil {
+		t.Fatal("expected initial project tab for repoA")
+	}
+
+	// Verify switchProjectTab cancels any in-flight deferred unexpanded check on the leaving tab.
+	postSyncTest(app, func() {
+		tabA.tree.deferredSyncDelay = 5 * time.Second
+		w.scheduleDeferredUnexpandedCheck(tabA.tree)
+		if tabA.tree.deferredSyncCancel == nil {
+			t.Fatal("expected deferredSyncCancel to be armed before tab switch")
+		}
+	})
+
+	// Open repoB in a second project tab so repoA becomes a background project tab.
+	postSyncTest(app, func() { w.openProjectInTab(repoB) })
+	app.WaitFor("id:folder-entries >> text:beta.txt", uiWait)
+
+	// Switch to tabA and back to tabB to exercise switchProjectTab cancellation of deferredSyncCancel.
+	var tabB *projectTab
+	postSyncTest(app, func() {
+		tabs := w.projectTabs.Get()
+		if len(tabs) >= 2 {
+			tabB = tabs[1]
+		}
+	})
+	if tabB == nil {
+		t.Fatal("expected second project tab for repoB")
+	}
+	postSyncTest(app, func() {
+		w.switchProjectTab(tabA)
+		tabA.tree.deferredSyncDelay = 5 * time.Second
+		w.scheduleDeferredUnexpandedCheck(tabA.tree)
+		w.switchProjectTab(tabB)
+		if tabA.tree.deferredSyncCancel != nil {
+			t.Fatal("expected switchProjectTab to cancel leaving tab deferredSyncCancel")
+		}
+	})
+
+	// Perform an external Git branch switch in background repoA while repoB stays active.
+	runGitCmdForTest(t, repoA, "checkout", "-b", "bg-feature")
+
+	// Background project tab's watchProjectGitFiles must still bump g.refresh (not swallow the change).
+	app.WaitUntil(uiWait, func() bool {
+		got := ""
+		postSyncTest(app, func() {
+			if h := tabA.tree.git.head.GetUntracked(); h != nil {
+				got = h.Branch
+			}
+		})
+		return got == "bg-feature"
+	})
+
+	// Switch back to tabA and verify the UI immediately displays bg-feature.
+	postSyncTest(app, func() { w.switchProjectTab(tabA) })
+	app.WaitFor("id:git.branch >> text:bg-feature", uiWait)
+}
