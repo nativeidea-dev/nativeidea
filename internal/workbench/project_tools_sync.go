@@ -1430,31 +1430,50 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 	var (
 		windowFocused atomic.Bool
 		isForeground  atomic.Bool
-		lastFocusNano atomic.Int64
+		lastRegainNs  atomic.Int64
 	)
 	focusSettle := min(1500*time.Millisecond, recheckInterval)
+	watchSettle := min(1500*time.Millisecond, interval)
 	focusWake := make(chan struct{}, 1)
-	notifyFocus := func() {
+	notifyFocus := func(regained bool) {
 		if windowFocused.Load() && isForeground.Load() {
-			lastFocusNano.Store(time.Now().UnixNano())
+			if regained {
+				lastRegainNs.Store(time.Now().UnixNano())
+			}
 			select {
 			case focusWake <- struct{}{}:
 			default:
 			}
 		}
 	}
+	var focusEffectInit bool
 	cx.Effect(func() {
 		focused := cx.Env().Lifecycle() == core.LifecycleActive && cx.Env().WindowFocused()
 		prev := windowFocused.Swap(focused)
+		if !focusEffectInit {
+			focusEffectInit = true
+			if focused {
+				notifyFocus(false)
+			}
+			return
+		}
 		if focused && !prev {
-			notifyFocus()
+			notifyFocus(true)
 		}
 	})
+	var fgEffectInit bool
 	cx.Effect(func() {
 		fg := w.project.Get() == tree
 		prev := isForeground.Swap(fg)
+		if !fgEffectInit {
+			fgEffectInit = true
+			if fg {
+				notifyFocus(false)
+			}
+			return
+		}
 		if fg && !prev {
-			notifyFocus()
+			notifyFocus(true)
 		}
 	})
 
@@ -1523,8 +1542,10 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 				if !w.lspAutoInstallEnabledAtomic() || !windowFocused.Load() || !isForeground.Load() {
 					continue
 				}
-				if focusSettle > 0 {
-					if focusedAt := lastFocusNano.Load(); focusedAt > 0 && time.Since(time.Unix(0, focusedAt)) < focusSettle {
+				// Never delay initial baseline capture (lastFP == ""); only
+				// defer ticks landing immediately after a real focus regain.
+				if lastFP != "" && watchSettle > 0 {
+					if regainedAt := lastRegainNs.Load(); regainedAt > 0 && time.Since(time.Unix(0, regainedAt)) < watchSettle {
 						continue
 					}
 				}
