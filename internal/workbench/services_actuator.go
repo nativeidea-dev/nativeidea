@@ -625,7 +625,7 @@ func (w *workbench) actuatorTrustBar(cx *core.Scope, tree *projectTree, tr local
 	}
 }
 
-func (w *workbench) actuatorUnavailableCard(cx *core.Scope, tr locales.Messages, st *serviceActuatorState, onRetry func(), _ bool) core.Node {
+func (w *workbench) actuatorUnavailableCard(cx *core.Scope, tr locales.Messages, st *serviceActuatorState, onRetry func()) core.Node {
 	copyBtn := ui.Button{
 		TestID: "services.actuator.copy-snippet",
 		TextFunc: func() string {
@@ -1048,7 +1048,7 @@ func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree,
 		if ep.unavailable.Get() && st.beans.Get() == nil {
 			return w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabBeans)
-			}, false)
+			})
 		}
 		if ep.loading.Get() && st.beans.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
@@ -1385,7 +1385,7 @@ func (w *workbench) servicesActuatorHealthView(cx *core.Scope, tree *projectTree
 		if ep.unavailable.Get() && st.health.Get() == nil {
 			return w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabHealth)
-			}, false)
+			})
 		}
 		if ep.loading.Get() && st.health.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
@@ -1732,7 +1732,7 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 		if ep.unavailable.Get() && st.mappings.Get() == nil {
 			return w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabMappings)
-			}, false)
+			})
 		}
 		if len(rowsMemo.Get()) == 0 {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
@@ -2024,7 +2024,7 @@ func (w *workbench) servicesActuatorEnvView(cx *core.Scope, tree *projectTree, c
 		if ep.unavailable.Get() && st.env.Get() == nil {
 			return w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabEnv)
-			}, false)
+			})
 		}
 		if ep.loading.Get() && st.env.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{

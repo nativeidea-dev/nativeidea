@@ -807,7 +807,7 @@ func (s *projectServices) activeSpringBootBaseURLForModule(module, rootName stri
 		if modLower != "" && (idLower == modLower || strings.Contains(idLower, modLower) || strings.Contains(modLower, idLower)) {
 			return baseURL
 		}
-		// Default single-module service matches root module or endpoints without an explicit static BaseURL.
+		// Default single-module service matches the root module when no explicit static BaseURL is set.
 		if idLower == "spring-default" && (modLower == "" || modLower == rootLower || !hasStaticBaseURL) {
 			return baseURL
 		}
