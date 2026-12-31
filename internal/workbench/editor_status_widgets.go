@@ -217,11 +217,11 @@ func (w *workbench) convertBufferIndents(b *buffer, toTabs bool) {
 	tabSize := max(1, style.TabSize)
 	converted := convertLeadingIndents(b.text, tabSize, toTabs)
 	if converted != b.text {
-		owner := b.undoOwner
-		if owner == nil || owner.owner.disposed {
+		owner := w.activeUndoOwner(b)
+		if owner == nil {
 			owner = b
 		}
-		owner.ref.Edit([]baseeditor.Edit{editorReplacement(b.text, converted)})
+		_ = w.applyBufferEdits(owner, []baseeditor.Edit{editorReplacement(b.text, converted)})
 	}
 	w.setBufferIndent(b, toTabs, tabSize)
 }

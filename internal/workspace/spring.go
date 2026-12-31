@@ -558,6 +558,7 @@ func buildSpringModelFromParsed(parsedFiles []springParsedFile) *SpringModel {
 		matched, ok := resolvedCache[key]
 		if !ok {
 			matched = resolveBeansForInjection(*inj, candidates)
+			matched = matched[:len(matched):len(matched)]
 			resolvedCache[key] = matched
 		}
 		inj.ResolvedBeans = matched
@@ -977,18 +978,18 @@ func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
 	}
 
 	idx.mu.Lock()
-	idx.rootPath = root.Path
-	idx.files = nextFiles
 	if idx.fullInvalGen == startFullGen {
+		idx.rootPath = root.Path
+		idx.files = nextFiles
 		idx.dirty = false
-	}
-	for p, gen := range idx.dirtyPaths {
-		if gen <= startGen {
-			delete(idx.dirtyPaths, p)
+		for p, gen := range idx.dirtyPaths {
+			if gen <= startGen {
+				delete(idx.dirtyPaths, p)
+			}
 		}
+		idx.diskGen++
+		idx.cachedModel = nil
 	}
-	idx.diskGen++
-	idx.cachedModel = nil
 	idx.mu.Unlock()
 	return nil
 }

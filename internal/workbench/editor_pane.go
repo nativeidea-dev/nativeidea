@@ -451,6 +451,9 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		focused := b.editorFocus
 		b.editorMounted = true
 		b.contentEvicted = false
+		if b.document != nil && w.activeUndoOwner(b) == nil {
+			b.document.undoOwner = b
+		}
 		cx.Cleanup(func() {
 			b.editorMounted = false
 			focused.Set(false)

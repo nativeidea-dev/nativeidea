@@ -78,7 +78,11 @@ func readBoundedFileInto(path string, limit int64, buf []byte) ([]byte, []byte, 
 	if size < 0 {
 		size = 0
 	}
+	maxRead := int(limit) + 1
 	need := size + 1
+	if need > maxRead {
+		need = maxRead
+	}
 	if cap(buf) < need {
 		allocCap := need
 		if allocCap < 4096 {
@@ -88,18 +92,31 @@ func readBoundedFileInto(path string, limit int64, buf []byte) ([]byte, []byte, 
 	}
 	dst := buf[:need]
 	n := 0
-	for n < need {
+	for {
+		if n == len(dst) {
+			if n >= maxRead {
+				return nil, buf, false
+			}
+			nextLen := min(maxRead, max(len(dst)*2, 4096))
+			if cap(buf) < nextLen {
+				grown := make([]byte, nextLen)
+				copy(grown, dst[:n])
+				buf = grown[:0]
+				dst = grown
+			} else {
+				dst = buf[:nextLen]
+			}
+		}
 		r, rerr := file.Read(dst[n:])
 		n += r
+		if int64(n) > limit {
+			return nil, buf, false
+		}
 		if rerr == io.EOF {
-			break
+			return dst[:n], buf, true
 		}
 		if rerr != nil {
 			return nil, buf, false
 		}
 	}
-	if int64(n) > limit {
-		return nil, buf, false
-	}
-	return dst[:n], buf, true
 }

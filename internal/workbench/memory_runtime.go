@@ -54,6 +54,9 @@ func scheduleOSMemoryRelease(forceGC bool) {
 		osMemoryReleaseForceGC = true
 	}
 	if osMemoryReleaseTimer != nil {
+		if forceGC {
+			osMemoryReleaseTimer.Reset(10 * time.Millisecond)
+		}
 		osMemoryReleaseMu.Unlock()
 		return
 	}
@@ -61,16 +64,20 @@ func scheduleOSMemoryRelease(forceGC bool) {
 	if forceGC {
 		delay = 10 * time.Millisecond
 	}
-	osMemoryReleaseTimer = time.AfterFunc(delay, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
 		osMemoryReleaseMu.Lock()
 		runGC := osMemoryReleaseForceGC
 		osMemoryReleaseForceGC = false
-		osMemoryReleaseTimer = nil
+		if osMemoryReleaseTimer == timer {
+			osMemoryReleaseTimer = nil
+		}
 		osMemoryReleaseMu.Unlock()
 		if runGC {
 			runtime.GC()
 		}
 		debug.FreeOSMemory()
 	})
+	osMemoryReleaseTimer = timer
 	osMemoryReleaseMu.Unlock()
 }

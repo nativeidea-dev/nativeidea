@@ -87,6 +87,12 @@ func (w *workbench) revealEditorPosition(tab *buffer, p editor.Position, record 
 		w.recordNavigation(tab, record)
 		return
 	}
+	if tab.initialView != nil {
+		if len(tab.initialView.Folds) != 0 && tab.isEditorMounted() {
+			tab.ref.SetFolds(tab.initialView.Folds)
+		}
+		tab.initialView = nil
+	}
 	w.movingCaret = true
 	tab.ref.RevealPosition(p, true)
 	tab.ref.SetSelections([]editor.Selection{{Anchor: p, Head: p}})

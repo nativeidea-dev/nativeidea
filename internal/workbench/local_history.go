@@ -141,7 +141,13 @@ func (w *workbench) localHistoryView(cx *core.Scope, tree *projectTree, path str
 			if b.disk == nil || b.disk.ReadOnly || b.disk.Kind != workspace.TextFile || b.saving.Get() {
 				return
 			}
-			apply := func() { b.undoOwner.ref.Edit([]editor.Edit{editorReplacement(b.text, text)}) }
+			apply := func() {
+				owner := w.activeUndoOwner(b)
+				if owner == nil {
+					owner = b
+				}
+				_ = w.applyBufferEdits(owner, []editor.Edit{editorReplacement(b.text, text)})
+			}
 			if !b.dirty.Get() {
 				apply()
 				return

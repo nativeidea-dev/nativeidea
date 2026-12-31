@@ -322,7 +322,16 @@ func (w *workbench) replaceProjectFile(ctx context.Context, tree *projectTree, t
 					return
 				}
 				dirty := current.dirty.Get()
-				current.ref.Edit(workbenchTextEdits(patch.Edits))
+				target := current
+				if !target.isEditorMounted() {
+					if owner := w.activeUndoOwner(current); owner != nil {
+						target = owner
+					}
+				}
+				if editErr := w.applyBufferEdits(target, workbenchTextEdits(patch.Edits)); editErr != nil {
+					done(0, editErr)
+					return
+				}
 				if dirty {
 					done(len(patch.Edits), nil)
 					return

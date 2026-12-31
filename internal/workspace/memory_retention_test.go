@@ -254,3 +254,60 @@ public class PlainDTO {
 		t.Fatalf("expected Worker to retain only supertype imports, got %v", workerEntry.parsed.Imports)
 	}
 }
+
+// TestReadBoundedFileIntoAndConcurrentIndexReset verifies bounded file reads
+// enforce exact limits without truncation and that a concurrent Reset() during
+// an in-flight JavaHierarchyIndex or SpringIndex scan is not overwritten.
+func TestReadBoundedFileIntoAndConcurrentIndexReset(t *testing.T) {
+	dir := t.TempDir()
+	exactPath := filepath.Join(dir, "exact.txt")
+	overPath := filepath.Join(dir, "over.txt")
+	if err := os.WriteFile(exactPath, []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overPath, []byte("0123456789X"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var scratch []byte
+	data, scratch, ok := readBoundedFileInto(exactPath, 10, scratch)
+	if !ok || string(data) != "0123456789" {
+		t.Fatalf("readBoundedFileInto exact limit = (%q, %v), want (%q, true)", string(data), ok, "0123456789")
+	}
+	if _, _, ok := readBoundedFileInto(overPath, 10, scratch); ok {
+		t.Fatalf("readBoundedFileInto expected over-limit file to be rejected")
+	}
+
+	javaFile := filepath.Join(dir, "Sample.java")
+	javaSrc := "package com.acme;\nimport org.springframework.stereotype.Service;\n@Service\npublic class Sample {}\n"
+	if err := os.WriteFile(javaFile, []byte(javaSrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folder, err := OpenFolder(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	javaIdx := NewJavaHierarchyIndex()
+	javaIdx.onScanStart = func() { javaIdx.Reset() }
+	if _, err := javaIdx.Model(context.Background(), folder, nil); err != nil {
+		t.Fatalf("JavaHierarchyIndex.Model: %v", err)
+	}
+	javaIdx.mu.Lock()
+	javaFilesLen, javaDirty := len(javaIdx.files), javaIdx.dirty
+	javaIdx.mu.Unlock()
+	if javaFilesLen != 0 || !javaDirty {
+		t.Fatalf("JavaHierarchyIndex concurrent Reset overwritten: files=%d dirty=%v", javaFilesLen, javaDirty)
+	}
+
+	springIdx := NewSpringIndex()
+	springIdx.onScanStart = func() { springIdx.Reset() }
+	if _, err := springIdx.Model(context.Background(), folder, nil); err != nil {
+		t.Fatalf("SpringIndex.Model: %v", err)
+	}
+	springIdx.mu.Lock()
+	springFilesLen, springDirty := len(springIdx.files), springIdx.dirty
+	springIdx.mu.Unlock()
+	if springFilesLen != 0 || !springDirty {
+		t.Fatalf("SpringIndex concurrent Reset overwritten: files=%d dirty=%v", springFilesLen, springDirty)
+	}
+}

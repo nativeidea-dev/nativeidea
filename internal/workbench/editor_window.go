@@ -32,7 +32,9 @@ func (w *workbench) openEditorWindow(tab *buffer) {
 		moved := child.copyTab(g, tab)
 		moved.fontZoom = tab.fontZoom
 		moved.caret.Set(tab.caret.Get())
-		moved.initialView.Folds = tab.ref.Folds()
+		if view := cloneEditorViewState(tab, true); view != nil {
+			moved.initialView = view
+		}
 		moved.fileType = tab.fileType
 		g.tabs.Set([]*buffer{moved})
 		child.lightEdit.Set(true)

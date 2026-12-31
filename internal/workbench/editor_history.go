@@ -47,14 +47,15 @@ func (w *workbench) editorChanged(source *buffer, text string) {
 	}
 	doc.syncing = true
 	defer func() { doc.syncing = false }()
-	if doc.undoOwner == nil || doc.undoOwner.owner.disposed {
-		doc.undoOwner = source
+	owner := w.activeUndoOwner(source)
+	if owner == nil {
+		owner = source
 	}
-	seenOwner := source == doc.undoOwner
+	seenOwner := source == owner
 	var edits []editor.Edit
 	for _, tab := range w.documentTabs(doc) {
 		w.keepTab(tab)
-		if tab == doc.undoOwner {
+		if tab == owner {
 			seenOwner = true
 		}
 		if tab != source {
@@ -66,11 +67,11 @@ func (w *workbench) editorChanged(source *buffer, text string) {
 			applyMirrorEdit(tab, edits)
 		}
 	}
-	if !seenOwner && doc.undoOwner != nil {
+	if !seenOwner && owner != nil {
 		if edits == nil {
 			edits = []editor.Edit{editorReplacement(before, text)}
 		}
-		applyMirrorEdit(doc.undoOwner, edits)
+		applyMirrorEdit(owner, edits)
 	}
 	if w.plugins != nil {
 		w.plugins.notifyWorkspaceDocumentChanged(source)
@@ -102,7 +103,38 @@ func rebaseSmartPairs(pairs []smartPair, before, after string) []smartPair {
 	return out
 }
 
+// activeUndoOwner returns the live, mounted buffer owning b.document's native
+// NSGo undo stack, electing another mounted non-disposed tab sharing the same
+// document when the recorded owner is nil, disposed, or unmounted/evicted.
+// Returns nil if no tab sharing b.document is currently mounted.
+func (w *workbench) activeUndoOwner(b *buffer) *buffer {
+	if b == nil || b.document == nil {
+		return nil
+	}
+	doc := b.document
+	if owner := doc.undoOwner; owner != nil && owner.owner != nil && !owner.owner.disposed && owner.isEditorMounted() {
+		return owner
+	}
+	if b.owner != nil && !b.owner.disposed && b.isEditorMounted() {
+		doc.undoOwner = b
+		return b
+	}
+	for _, tab := range w.documentTabs(doc) {
+		if tab != nil && tab.owner != nil && !tab.owner.disposed && tab.isEditorMounted() {
+			doc.undoOwner = tab
+			return tab
+		}
+	}
+	if doc.undoOwner != nil && (doc.undoOwner.owner == nil || doc.undoOwner.owner.disposed || !doc.undoOwner.isEditorMounted()) {
+		doc.undoOwner = nil
+	}
+	return nil
+}
+
 func applyMirrorEdit(tab *buffer, edits []editor.Edit) {
+	if !tab.isEditorMounted() {
+		return
+	}
 	scroll := tab.ref.ScrollOffset()
 	tab.ref.Edit(edits)
 	tab.ref.SetScrollOffset(scroll)
@@ -112,10 +144,11 @@ func (w *workbench) editorHistory(tab *buffer, command editor.Command) {
 	if tab == nil || tab.composing.Get() {
 		return
 	}
-	if tab.undoOwner == nil || tab.undoOwner.owner.disposed {
-		tab.undoOwner = tab
+	owner := w.activeUndoOwner(tab)
+	if owner == nil {
+		return
 	}
-	tab.undoOwner.ref.Run(command)
+	owner.ref.Run(command)
 }
 
 func editorReplacement(before, after string) editor.Edit {

@@ -121,6 +121,33 @@ func (w *workbench) splitTab(tab *buffer, axis base.Axis, move bool) {
 	w.activateTab(tab, true)
 }
 
+func cloneEditorViewState(tab *buffer, includeFolds bool) *editorViewState {
+	if tab == nil {
+		return nil
+	}
+	if tab.initialView != nil {
+		cloned := *tab.initialView
+		cloned.Selections = slices.Clone(tab.initialView.Selections)
+		if includeFolds {
+			cloned.Folds = slices.Clone(tab.initialView.Folds)
+		} else {
+			cloned.Folds = nil
+		}
+		return &cloned
+	}
+	if !tab.isEditorMounted() {
+		return nil
+	}
+	view := &editorViewState{
+		Selections: tab.ref.Selections(),
+		Scroll:     tab.ref.ScrollOffset(),
+	}
+	if includeFolds {
+		view.Folds = tab.ref.Folds()
+	}
+	return view
+}
+
 func (w *workbench) copyTab(to *editorGroup, tab *buffer) *buffer {
 	if tab.input != nil && tab.input.terminal != nil {
 		if input := w.copyTerminalEditorInput(tab.input.terminal); input != nil {
@@ -129,7 +156,7 @@ func (w *workbench) copyTab(to *editorGroup, tab *buffer) *buffer {
 	}
 	copy := w.newTab(to, tab.document, false, false)
 	if tab.content != nil {
-		copy.initialView = &editorViewState{Selections: tab.ref.Selections(), Scroll: tab.ref.ScrollOffset()}
+		copy.initialView = cloneEditorViewState(tab, false)
 	}
 	if tab.markdown != nil && copy.markdown != nil {
 		copy.markdown.mode.Set(tab.markdown.mode.Get())

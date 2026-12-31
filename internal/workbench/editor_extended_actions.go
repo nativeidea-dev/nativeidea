@@ -443,11 +443,11 @@ func (w *workbench) rearrangeActiveCode(b *buffer) {
 	if rearranged == b.text {
 		return
 	}
-	owner := b.undoOwner
-	if owner == nil || owner.owner.disposed {
+	owner := w.activeUndoOwner(b)
+	if owner == nil {
 		owner = b
 	}
-	owner.ref.Edit([]editor.Edit{editorReplacement(b.text, rearranged)})
+	_ = w.applyBufferEdits(owner, []editor.Edit{editorReplacement(b.text, rearranged)})
 }
 
 func (w *workbench) pasteHistoryDialog(cx *core.Scope) core.Node {

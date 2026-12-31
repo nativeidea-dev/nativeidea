@@ -222,6 +222,9 @@ func (w *workbench) evictBufferHolder(b *buffer) {
 		}
 		b.initialView = view
 	}
+	if b.document != nil && b.document.undoOwner == b {
+		b.document.undoOwner = nil
+	}
 	b.content.Dispose()
 	b.editorMounted = false
 	b.contentEvicted = true

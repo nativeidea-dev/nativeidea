@@ -1,15 +1,20 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/base"
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
 // TestEditorTabHolderLRUEvictionPreservesViewStateAndDirtyTabs verifies that:
@@ -394,4 +399,243 @@ func TestProjectTabSwitchPreservesActiveEditorAndEvictsBackgroundInactiveTabs(t 
 	if got := app.Find("id:document-editor").ID; got != file0EditorID {
 		t.Fatalf("Evicted tab File0 editor node ID changed across project-tab switch: got %d, want %d", got, file0EditorID)
 	}
+}
+
+// TestMemoryRetentionProjectReplaceUpdatesEvictedTabAndDisk verifies that Find &
+// Replace in Files (replaceProjectFile) cleanly updates both the in-memory
+// buffer and on-disk file when the target tab's editor holder was LRU-evicted.
+func TestMemoryRetentionProjectReplaceUpdatesEvictedTabAndDisk(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless workbench test")
+	}
+	root := t.TempDir()
+	const fileCount = 6
+	relPaths := make([]string, fileCount)
+	for i := 0; i < fileCount; i++ {
+		rel := fmt.Sprintf("Replace%d.java", i)
+		relPaths[i] = rel
+		body := fmt.Sprintf("public class Replace%d {\n    String token = \"OLD_TOKEN_%d\";\n}\n", i, i)
+		if err := os.WriteFile(filepath.Join(root, rel), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1024, 680))
+
+	tree := waitProjectOpen(t, app, w)
+	for i, rel := range relPaths {
+		r := rel
+		wantCount := i + 1
+		app.Post(func() { w.openEditor(tree.root, r, editorOpening{}) })
+		app.WaitUntil(uiWait, func() bool {
+			return readOnUI(app, func() bool {
+				active := w.active.Get()
+				return len(w.allTabs()) >= wantCount && active != nil && sameEditorPath(active.path.Get(), r) && active.editorMounted
+			})
+		})
+	}
+
+	// Confirm Replace0.java was evicted by LRU.
+	evicted := readOnUI(app, func() bool {
+		for _, b := range w.allTabs() {
+			if sameEditorPath(b.path.Get(), relPaths[0]) {
+				return !b.editorMounted && !b.isEditorMounted()
+			}
+		}
+		return false
+	})
+	if !evicted {
+		t.Fatalf("expected %s to be LRU-evicted before replaceProjectFile", relPaths[0])
+	}
+
+	matcher, err := workspace.CompileTextQuery(workspace.TextQuery{Text: "OLD_TOKEN_0"})
+	if err != nil {
+		t.Fatalf("CompileTextQuery: %v", err)
+	}
+	type replaceResult struct {
+		done  bool
+		edits int
+		err   error
+	}
+	var res replaceResult
+	app.Post(func() {
+		w.replaceProjectFile(context.Background(), tree, replaceTarget{path: relPaths[0]}, matcher, "NEW_TOKEN_0", false, true, func(edits int, err error) {
+			res = replaceResult{done: true, edits: edits, err: err}
+		})
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool { return res.done })
+	})
+	if res.err != nil || res.edits != 1 {
+		t.Fatalf("replaceProjectFile result = (%d, %v), want (1, nil)", res.edits, res.err)
+	}
+
+	// Verify both in-memory buffer text and disk contents reflect the replacement.
+	bufText, bufDirty := "", true
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool {
+			for _, b := range w.allTabs() {
+				if sameEditorPath(b.path.Get(), relPaths[0]) {
+					bufText = b.text
+					bufDirty = b.dirty.Get()
+					return strings.Contains(bufText, "NEW_TOKEN_0") && !bufDirty
+				}
+			}
+			return false
+		})
+	})
+	if strings.Contains(bufText, "OLD_TOKEN_0") || !strings.Contains(bufText, "NEW_TOKEN_0") || bufDirty {
+		t.Fatalf("unexpected buffer state after replaceProjectFile: dirty=%v text=%q", bufDirty, bufText)
+	}
+	diskBytes, err := os.ReadFile(filepath.Join(root, relPaths[0]))
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", relPaths[0], err)
+	}
+	if !strings.Contains(string(diskBytes), "NEW_TOKEN_0") || strings.Contains(string(diskBytes), "OLD_TOKEN_0") {
+		t.Fatalf("unexpected disk contents after replaceProjectFile: %q", string(diskBytes))
+	}
+
+	// Re-activate the evicted tab and confirm the remounted editor renders the replaced text.
+	app.Post(func() {
+		for _, b := range w.allTabs() {
+			if sameEditorPath(b.path.Get(), relPaths[0]) {
+				w.activateTab(b, true)
+				break
+			}
+		}
+	})
+	app.WaitFor("id:document-editor >> text:NEW_TOKEN_0", uiWait)
+}
+
+// TestMemoryRetentionEvictedUndoOwnerSplitUndoRedoAndViewState verifies that:
+//  1. Evicting the document's undoOwner clears doc.undoOwner and preserves view state,
+//  2. Splitting the evicted tab clones initialView (caret/scroll) instead of reading zero ref,
+//  3. The mounted split becomes the active undoOwner so typing + Undo/Redo and
+//     convertBufferIndents work cleanly while the original tab remains evicted.
+func TestMemoryRetentionEvictedUndoOwnerSplitUndoRedoAndViewState(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless workbench test")
+	}
+	root := t.TempDir()
+	const fileCount = 6
+	relPaths := make([]string, fileCount)
+	for i := 0; i < fileCount; i++ {
+		rel := fmt.Sprintf("Split%d.java", i)
+		relPaths[i] = rel
+		body := fmt.Sprintf("public class Split%d {\n    int alpha = 1;\n    int beta = 2;\n    int gamma = 3;\n}\n", i)
+		if err := os.WriteFile(filepath.Join(root, rel), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1200, 760))
+
+	tree := waitProjectOpen(t, app, w)
+	openTab := func(rel string, wantCount int) {
+		app.Post(func() { w.openEditor(tree.root, rel, editorOpening{}) })
+		app.WaitUntil(uiWait, func() bool {
+			return readOnUI(app, func() bool {
+				active := w.active.Get()
+				return len(w.allTabs()) >= wantCount && active != nil && sameEditorPath(active.path.Get(), rel) && active.editorMounted
+			})
+		})
+	}
+
+	openTab(relPaths[0], 1)
+	wantPos := baseeditor.Position{Line: 2, Column: 4}
+	app.Post(func() {
+		w.active.Get().ref.SetSelections([]baseeditor.Selection{{Anchor: wantPos, Head: wantPos}})
+	})
+	app.Settle()
+
+	for i := 1; i < fileCount; i++ {
+		openTab(relPaths[i], i+1)
+	}
+
+	// Confirm Split0.java was evicted and its doc.undoOwner was cleared while preserving initialView.
+	var tab0 *buffer
+	evictedOK := readOnUI(app, func() bool {
+		for _, b := range w.allTabs() {
+			if sameEditorPath(b.path.Get(), relPaths[0]) {
+				tab0 = b
+				return !b.editorMounted && b.document.undoOwner == nil && b.initialView != nil && len(b.initialView.Selections) > 0 && b.initialView.Selections[0].Head == wantPos
+			}
+		}
+		return false
+	})
+	if !evictedOK || tab0 == nil {
+		t.Fatalf("expected evicted %s with nil undoOwner and preserved initialView", relPaths[0])
+	}
+
+	// Open a split copy directly from the evicted tab0 while tab0 remains evicted.
+	app.Post(func() {
+		w.splitTab(tab0, base.Horizontal, false)
+	})
+	var tabSplit *buffer
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool {
+			active := w.active.Get()
+			if active == nil || active == tab0 || active.document != tab0.document || !active.isEditorMounted() {
+				return false
+			}
+			sels := active.ref.Selections()
+			if len(sels) == 0 || sels[0].Head != wantPos {
+				return false
+			}
+			tabSplit = active
+			return active.document.undoOwner == active
+		})
+	})
+
+	// Type into the split editor, then Undo and Redo through editorHistory.
+	app.Post(func() {
+		tabSplit.ref.Insert("// split-edit\n")
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool {
+			return tabSplit.dirty.Get() && strings.Contains(tabSplit.text, "// split-edit") && tabSplit.ref.CanUndo()
+		})
+	})
+
+	app.Post(func() {
+		w.editorHistory(tabSplit, baseeditor.Undo)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool {
+			return !strings.Contains(tabSplit.text, "// split-edit") && tabSplit.ref.CanRedo()
+		})
+	})
+
+	app.Post(func() {
+		w.editorHistory(tabSplit, baseeditor.Redo)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool {
+			return strings.Contains(tabSplit.text, "// split-edit")
+		})
+	})
+
+	// Convert indents to tabs on the split editor to verify activeUndoOwner edit routing.
+	app.Post(func() {
+		w.convertBufferIndents(tabSplit, true)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool {
+			return strings.Contains(tabSplit.text, "\tint alpha = 1;")
+		})
+	})
 }

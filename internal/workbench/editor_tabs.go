@@ -137,7 +137,7 @@ func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) 
 		viewOverrides:      core.NewSignal(cx, bufferViewOverrides{}),
 		definitionLink:     core.NewSignal(cx, editor.Range{}),
 	}
-	if doc.undoOwner == nil {
+	if w.activeUndoOwner(tab) == nil {
 		doc.undoOwner = tab
 	}
 	if doc.disk != nil {
@@ -910,6 +910,10 @@ func (w *workbench) reconcileClosedTabs(closed []*buffer) {
 	w.setActiveEditorLayout(layout)
 	for _, b := range closed {
 		tabs := w.documentTabs(b.document)
+		if len(tabs) > 0 && !slices.Contains(tabs, b) && b == b.undoOwner && !b.isEditorMounted() {
+			b.undoOwner = nil
+			w.activeUndoOwner(tabs[0])
+		}
 		if !slices.Contains(tabs, b) && b != b.undoOwner {
 			b.content.Dispose()
 			b.ref = editor.Ref{}
