@@ -724,3 +724,54 @@ func TestRemoteServerStreamPreservesErrNotExistOverRPC(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedRemoteServerBinaryReturnsErrNotExistForDeletedDir(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("embedded remote server binaries target darwin and linux")
+	}
+	binary, err := bundle.Read(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatalf("read embedded remote server binary for %s/%s: %v", runtime.GOOS, runtime.GOARCH, err)
+	}
+	binPath := filepath.Join(t.TempDir(), "nativeidea-server")
+	if err := os.WriteFile(binPath, binary, 0o700); err != nil {
+		t.Fatalf("extract embedded remote server binary: %v", err)
+	}
+	projectRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectRoot, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	targetClasses := filepath.Join(projectRoot, "target", "classes")
+	if err := os.MkdirAll(targetClasses, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetClasses, "App.class"), []byte("compiled"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	server, err := StartRemoteGoServerProcess(ctx, binPath, []string{"--stdio"}, remoteGoPlatform{goos: runtime.GOOS, goarch: runtime.GOARCH})
+	if err != nil {
+		t.Fatalf("start extracted embedded remote server binary: %v", err)
+	}
+	defer server.Close()
+	if _, err := server.OpenProject(ctx, projectRoot); err != nil {
+		t.Fatalf("open remote project on embedded binary: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(projectRoot, "target")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.ListDirectory(ctx, "target"); !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "-32004") {
+		t.Fatalf("embedded binary ListDirectory(deleted target) = %v, want fs.ErrNotExist with code -32004", err)
+	}
+	if err := server.WatchDirectory(ctx, "target", nil); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("embedded binary WatchDirectory(deleted target) = %v, want fs.ErrNotExist", err)
+	}
+	if _, err := server.ReadFile(ctx, "target/classes/App.class"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("embedded binary ReadFile(deleted file) = %v, want fs.ErrNotExist", err)
+	}
+	if _, err := server.ListDirectory(ctx, "main.go"); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("embedded binary ListDirectory(regular file) = %v, want non-NotExist error", err)
+	}
+}

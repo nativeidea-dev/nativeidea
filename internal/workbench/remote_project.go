@@ -44,25 +44,26 @@ type remoteProjectSession struct {
 	draftConflicts map[string]bool
 	ownerCancel    context.CancelFunc
 
-	mu           sync.Mutex
-	syncMu       sync.Mutex
-	draftWriteMu sync.Mutex
-	tree         *projectTree
-	ctx          context.Context
-	cancel       context.CancelFunc
-	watches      map[string]context.CancelFunc
-	watchTokens  map[string]uint64
-	nextWatchTok uint64
-	syncSeq      uint64
-	dirSyncSeq   map[string]uint64
-	dirPrunedSeq map[string]uint64
-	dirSnapshots map[string]string
-	trusted      bool
-	trustKnown   bool
-	protected    map[string]bool
-	preferences  remoteDevelopmentPreferences
-	ports        map[int]remotePortHandle
-	closed       bool
+	mu                sync.Mutex
+	syncMu            sync.Mutex
+	draftWriteMu      sync.Mutex
+	tree              *projectTree
+	ctx               context.Context
+	cancel            context.CancelFunc
+	watches           map[string]context.CancelFunc
+	watchTokens       map[string]uint64
+	nextWatchTok      uint64
+	syncSeq           uint64
+	dirSyncSeq        map[string]uint64
+	dirSubtreeSyncSeq map[string]uint64
+	dirPrunedSeq      map[string]uint64
+	dirSnapshots      map[string]string
+	trusted           bool
+	trustKnown        bool
+	protected         map[string]bool
+	preferences       remoteDevelopmentPreferences
+	ports             map[int]remotePortHandle
+	closed            bool
 }
 
 type remoteProjectSaveError struct{ err error }
@@ -693,6 +694,8 @@ func (s *remoteProjectSession) materialize(ctx context.Context, protected map[st
 	return s.loadDirectory(ctx, ".", protected)
 }
 
+var errStaleRemoteParentSync = errors.New("stale remote parent directory sync superseded by newer descendant")
+
 func normalizeRemoteDirPath(directory string) string {
 	cleaned := pathpkg.Clean(filepath.ToSlash(strings.TrimSpace(directory)))
 	if cleaned == "" || cleaned == "/" {
@@ -707,6 +710,53 @@ func (s *remoteProjectSession) nextSyncSeq() uint64 {
 	seq := s.syncSeq
 	s.mu.Unlock()
 	return seq
+}
+
+func (s *remoteProjectSession) recordSubtreeSyncLocked(dirKey string, seq uint64) {
+	if seq == 0 {
+		return
+	}
+	if s.dirSubtreeSyncSeq == nil {
+		s.dirSubtreeSyncSeq = make(map[string]uint64)
+	}
+	for cur := dirKey; ; {
+		if seq > s.dirSubtreeSyncSeq[cur] {
+			s.dirSubtreeSyncSeq[cur] = seq
+		}
+		if cur == "." {
+			break
+		}
+		slash := strings.LastIndexByte(cur, '/')
+		if slash <= 0 {
+			cur = "."
+		} else {
+			cur = cur[:slash]
+		}
+	}
+}
+
+func (s *remoteProjectSession) hasNewerDescendantSyncLocked(dirKey string, seq uint64) bool {
+	if seq == 0 || len(s.dirSubtreeSyncSeq) == 0 {
+		return false
+	}
+	return s.dirSubtreeSyncSeq[dirKey] > seq
+}
+
+func (s *remoteProjectSession) scheduleParentRefresh(dirKey string) {
+	s.mu.Lock()
+	tree := s.tree
+	closed := s.closed
+	s.mu.Unlock()
+	if closed || tree == nil || tree.w == nil || tree.w.disposed || tree.w.cx.Disposed() || tree.ctx.Err() != nil {
+		return
+	}
+	target := filepath.FromSlash(dirKey)
+	tree.w.cx.Post(func() {
+		if tree.w.disposed || tree.w.cx.Disposed() || tree.ctx.Err() != nil || tree.w.project.Get() != tree || tree.remote != s {
+			return
+		}
+		tree.readDirsBatch([]string{target})
+	})
 }
 
 func (s *remoteProjectSession) isStaleSyncSeqLocked(dirKey string, seq uint64) bool {
@@ -785,11 +835,17 @@ func (s *remoteProjectSession) loadDirectoryWithSeq(ctx context.Context, directo
 	if err != nil {
 		if dirKey != "." && errors.Is(err, fs.ErrNotExist) {
 			s.syncMu.Lock()
-			if !s.isStaleSyncSeqLocked(dirKey, seq) {
+			newerDescendant := s.hasNewerDescendantSyncLocked(dirKey, seq)
+			stale := s.isStaleSyncSeqLocked(dirKey, seq)
+			if !stale && !newerDescendant {
 				s.recordDirPrunedLocked(dirKey, seq)
 				s.cancelWatchesUnder(dirKey)
 			}
 			s.syncMu.Unlock()
+			if newerDescendant {
+				s.scheduleParentRefresh(dirKey)
+				return errStaleRemoteParentSync
+			}
 		}
 		return err
 	}
@@ -977,6 +1033,8 @@ func (s *remoteProjectSession) syncDirectoryWithSeq(ctx context.Context, directo
 	remoteNames := make(map[string]bool, len(entries))
 	remoteFiles := make(map[string]bool, len(entries))
 	remoteDirectories := make(map[string]bool, len(entries))
+	survivingEntries := make([]remoteserver.DirectoryEntry, 0, len(entries))
+	fileVanished := false
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -991,6 +1049,7 @@ func (s *remoteProjectSession) syncDirectoryWithSeq(ctx context.Context, directo
 			if err := root.MkdirAll(relative, 0o700); err != nil {
 				return false, err
 			}
+			survivingEntries = append(survivingEntries, entry)
 			continue
 		}
 		remoteFiles[entry.Path] = true
@@ -1023,10 +1082,20 @@ func (s *remoteProjectSession) syncDirectoryWithSeq(ctx context.Context, directo
 				s.baselines[entry.Path] = draft.Baseline
 			}
 			s.mu.Unlock()
+			survivingEntries = append(survivingEntries, entry)
 			continue
 		}
 		content, err := s.server.ReadFile(ctx, entry.Path)
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				// A single regular file vanished between ListDirectory and ReadFile:
+				// remove only that file from cache/baselines instead of failing the
+				// whole directory sync with fs.ErrNotExist.
+				delete(remoteNames, entry.Name)
+				delete(remoteFiles, entry.Path)
+				fileVanished = true
+				continue
+			}
 			return false, err
 		}
 		if err := writeRemoteCacheFile(root, relative, content.Data); err != nil {
@@ -1035,15 +1104,26 @@ func (s *remoteProjectSession) syncDirectoryWithSeq(ctx context.Context, directo
 		s.mu.Lock()
 		s.baselines[entry.Path] = content.SHA256
 		s.mu.Unlock()
+		survivingEntries = append(survivingEntries, entry)
 	}
 	localEntries, err := fs.ReadDir(root.FS(), filepath.ToSlash(directoryPath))
 	if err != nil {
 		return false, err
 	}
+	skippedNewerChild := false
+	var skippedDirs map[string]bool
 	for _, entry := range localEntries {
 		if !remoteNames[entry.Name()] {
 			entryPath := pathpkg.Join(dirKey, entry.Name())
 			if protected[entryPath] || entry.IsDir() && hasProtectedDescendant(protected, entryPath) {
+				continue
+			}
+			if entry.IsDir() && s.hasNewerDescendantSyncLocked(entryPath, seq) {
+				skippedNewerChild = true
+				if skippedDirs == nil {
+					skippedDirs = make(map[string]bool)
+				}
+				skippedDirs[entry.Name()] = true
 				continue
 			}
 			if entry.IsDir() {
@@ -1067,7 +1147,7 @@ func (s *remoteProjectSession) syncDirectoryWithSeq(ctx context.Context, directo
 		remainder := strings.TrimPrefix(remotePath, prefix)
 		if strings.Contains(remainder, "/") {
 			firstDirectory := strings.SplitN(remainder, "/", 2)[0]
-			if !remoteDirectories[firstDirectory] && !protected[remotePath] {
+			if !remoteDirectories[firstDirectory] && !skippedDirs[firstDirectory] && !protected[remotePath] {
 				delete(s.baselines, remotePath)
 			}
 		} else if !remoteFiles[remotePath] && !protected[remotePath] {
@@ -1084,7 +1164,16 @@ func (s *remoteProjectSession) syncDirectoryWithSeq(ctx context.Context, directo
 	if seq > s.dirSyncSeq[dirKey] {
 		s.dirSyncSeq[dirKey] = seq
 	}
-	s.dirSnapshots[dirKey] = snapshotHash
+	s.recordSubtreeSyncLocked(dirKey, seq)
+	if skippedNewerChild {
+		s.scheduleParentRefresh(dirKey)
+	} else {
+		effectiveHash := snapshotHash
+		if fileVanished {
+			effectiveHash = remoteserver.DirectorySnapshotHash(survivingEntries)
+		}
+		s.dirSnapshots[dirKey] = effectiveHash
+	}
 	return true, nil
 }
 

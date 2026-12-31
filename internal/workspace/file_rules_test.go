@@ -137,3 +137,39 @@ func TestTargetExcludedFromSearchAndDuplicates(t *testing.T) {
 		t.Fatalf("LocateDuplicates found %d groups across target/ copies, want 0: %+v", len(report.Groups), report.Groups)
 	}
 }
+
+func TestFileRulesExcludedPathExcludingDefaultTargets(t *testing.T) {
+	folder, err := OpenFolder(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder.SetFileRules(filetypes.Settings{
+		Exclude: []string{"**/.git", "**/node_modules", "**/target", "**/private"},
+	})
+	exempt := []string{"target", "mod-a/target"}
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"target", false},
+		{"target/Foo.java", false},
+		{"target/sub/Foo.java", false},
+		{"target/node_modules", true},
+		{"target/node_modules/pkg/index.js", true},
+		{"target/private", true},
+		{"target/private/Secret.java", true},
+		{"target/deeper/target", true},
+		{"target/deeper/target/Nested.java", true},
+		{"mod-a/target", false},
+		{"mod-a/target/Foo.java", false},
+		{"mod-a/target/private/Secret.java", true},
+		{"mod-a/target/deeper/target", true},
+		{"mod-b/target", true},
+		{"other/private", true},
+	}
+	for _, tc := range cases {
+		if got := folder.ExcludedPathExcludingDefaultTargets(tc.path, exempt); got != tc.want {
+			t.Errorf("ExcludedPathExcludingDefaultTargets(%q, %v) = %v, want %v", tc.path, exempt, got, tc.want)
+		}
+	}
+}

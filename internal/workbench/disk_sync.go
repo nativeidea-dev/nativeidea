@@ -259,6 +259,9 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 			var err error
 			if tree.remote != nil {
 				err = tree.remote.loadDirectoryWithSeq(tree.ctx, filepath.ToSlash(dc.path), protected, remoteSeq)
+				if errors.Is(err, errStaleRemoteParentSync) {
+					continue
+				}
 			}
 			var dir *workspace.Folder
 			if err == nil {

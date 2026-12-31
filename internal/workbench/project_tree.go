@@ -41,6 +41,7 @@ type projectTree struct {
 	reads              map[string]uint64
 	nextReadSeq        uint64
 	prunedSeq          map[string]uint64
+	subtreeCommitSeq   map[string]uint64
 	revision           *core.Signal[int]
 	selected           *core.Signal[string]
 	deploymentTargets  *core.Signal[[]string]
@@ -344,8 +345,9 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		scopeView:        newProjectScopeView(w.cx),
 		scratchFiles:     core.NewSignalFunc(w.cx, []base.TreeItem(nil), nil),
 		dirs:             map[string]*workspace.Folder{".": root}, reads: make(map[string]uint64),
-		prunedSeq: make(map[string]uint64),
-		revision:  core.NewSignal(w.cx, 0), selected: core.NewSignal(w.cx, ""),
+		prunedSeq:        make(map[string]uint64),
+		subtreeCommitSeq: make(map[string]uint64),
+		revision:         core.NewSignal(w.cx, 0), selected: core.NewSignal(w.cx, ""),
 		deploymentTargets: core.NewSignalFunc(w.cx, []string(nil), deploymentTargetSelectionEqual),
 		expanded:          core.NewSignalFunc(w.cx, []string{"."}, slices.Equal[[]string]), ctx: ctx, cancel: cancel,
 		navigation: core.NewSignalFunc(w.cx, navigationHistory{}, nil), find: newFindDock(w.cx), usages: newFindDock(w.cx),
@@ -505,6 +507,44 @@ func (t *projectTree) isStalePrefetchDirRead(path string, seq uint64) bool {
 	return false
 }
 
+func (t *projectTree) recordSubtreeCommit(dir string, seq uint64) {
+	if seq == 0 {
+		return
+	}
+	if t.subtreeCommitSeq == nil {
+		t.subtreeCommitSeq = make(map[string]uint64)
+	}
+	clean := filepath.ToSlash(filepath.Clean(dir))
+	if clean == "" {
+		return
+	}
+	for cur := clean; ; {
+		if seq > t.subtreeCommitSeq[cur] {
+			t.subtreeCommitSeq[cur] = seq
+		}
+		if cur == "." {
+			break
+		}
+		slash := strings.LastIndexByte(cur, '/')
+		if slash <= 0 {
+			cur = "."
+		} else {
+			cur = cur[:slash]
+		}
+	}
+}
+
+func (t *projectTree) hasNewerDescendantCommit(dir string, seq uint64) bool {
+	if seq == 0 || len(t.subtreeCommitSeq) == 0 {
+		return false
+	}
+	clean := filepath.ToSlash(filepath.Clean(dir))
+	if clean == "" {
+		return false
+	}
+	return t.subtreeCommitSeq[clean] > seq
+}
+
 func pathEqualsOrDescendant(candidate, dir string) bool {
 	cleanCandidate := filepath.ToSlash(filepath.Clean(candidate))
 	cleanDir := filepath.ToSlash(filepath.Clean(dir))
@@ -564,6 +604,7 @@ func (t *projectTree) applyDirBatchResults(results []dirBatchResult) (anyChanged
 	var javaPaths []string
 	var firstErr error
 	var failedPaths []string
+	var refreshStaleParents []string
 	layout := t.jvmLayout.GetUntracked()
 
 	// Pass 1: prune missing directories first so their subtree watermarks in
@@ -574,6 +615,12 @@ func (t *projectTree) applyDirBatchResults(results []dirBatchResult) (anyChanged
 			continue
 		}
 		if r.err != nil && r.path != "." && errors.Is(r.err, fs.ErrNotExist) {
+			if t.hasNewerDescendantCommit(r.path, r.id) {
+				if !slices.Contains(refreshStaleParents, r.path) {
+					refreshStaleParents = append(refreshStaleParents, r.path)
+				}
+				continue
+			}
 			if t.pruneMissingDir(r.path, r.id) {
 				anyChanged = true
 			}
@@ -589,10 +636,18 @@ func (t *projectTree) applyDirBatchResults(results []dirBatchResult) (anyChanged
 			prev := t.dirs[r.path]
 			if prev != nil && sameDirEntries(prev.Entries, r.dir.Entries) {
 				t.dirs[r.path] = r.dir
+				t.recordSubtreeCommit(r.path, r.id)
+				continue
+			}
+			if t.hasNewerDescendantCommit(r.path, r.id) {
+				if !slices.Contains(refreshStaleParents, r.path) {
+					refreshStaleParents = append(refreshStaleParents, r.path)
+				}
 				continue
 			}
 			t.dirs[r.path] = r.dir
 			t.reads[r.path] = r.id
+			t.recordSubtreeCommit(r.path, r.id)
 			anyChanged = true
 		} else {
 			if t.isStaleDirRead(r.path, r.id) {
@@ -612,9 +667,17 @@ func (t *projectTree) applyDirBatchResults(results []dirBatchResult) (anyChanged
 			prev := t.dirs[r.path]
 			if prev != nil && sameDirEntries(prev.Entries, r.dir.Entries) {
 				t.dirs[r.path] = r.dir
+				t.recordSubtreeCommit(r.path, r.id)
+				continue
+			}
+			if t.hasNewerDescendantCommit(r.path, r.id) {
+				if !slices.Contains(refreshStaleParents, r.path) {
+					refreshStaleParents = append(refreshStaleParents, r.path)
+				}
 				continue
 			}
 			t.dirs[r.path] = r.dir
+			t.recordSubtreeCommit(r.path, r.id)
 			anyChanged = true
 			if r.path == "." {
 				rootChanged = true
@@ -638,6 +701,9 @@ func (t *projectTree) applyDirBatchResults(results []dirBatchResult) (anyChanged
 				return slices.Contains(failedPaths, filepath.Clean(id))
 			})
 		})
+	}
+	if len(refreshStaleParents) > 0 {
+		t.readDirsBatch(refreshStaleParents)
 	}
 	if !anyChanged {
 		return false, false
@@ -770,6 +836,9 @@ func (t *projectTree) readDirsBatch(dirs []string) {
 			var err error
 			if t.remote != nil {
 				err = t.remote.loadDirectoryWithSeq(t.ctx, filepath.ToSlash(p.path), protected, remoteSeq)
+				if errors.Is(err, errStaleRemoteParentSync) {
+					continue
+				}
 			}
 			var folder *workspace.Folder
 			if err == nil {
@@ -831,6 +900,9 @@ func (t *projectTree) readDir(path string, quietMissing bool) {
 		var err error
 		if t.remote != nil {
 			err = t.remote.loadDirectoryWithSeq(t.ctx, filepath.ToSlash(path), protected, remoteSeq)
+			if errors.Is(err, errStaleRemoteParentSync) {
+				return
+			}
 		}
 		var dir *workspace.Folder
 		if err == nil {
@@ -842,6 +914,10 @@ func (t *projectTree) readDir(path string, quietMissing bool) {
 			}
 			if err != nil {
 				if quietMissing && path != "." && errors.Is(err, fs.ErrNotExist) {
+					if t.hasNewerDescendantCommit(path, id) {
+						t.readDirsBatch([]string{path})
+						return
+					}
 					if t.pruneMissingDir(path, id) {
 						t.revision.Update(func(n int) int { return n + 1 })
 					}
@@ -853,7 +929,14 @@ func (t *projectTree) readDir(path string, quietMissing bool) {
 				})
 				return
 			}
+			if prev := t.dirs[path]; prev == nil || !sameDirEntries(prev.Entries, dir.Entries) {
+				if t.hasNewerDescendantCommit(path, id) {
+					t.readDirsBatch([]string{path})
+					return
+				}
+			}
 			t.dirs[path] = dir
+			t.recordSubtreeCommit(path, id)
 			t.revision.Update(func(n int) int { return n + 1 })
 			if t.remote != nil {
 				t.remote.startWatch(t, path)
