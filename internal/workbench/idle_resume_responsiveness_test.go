@@ -15,6 +15,13 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+func focusRegainMaxPostLatency() time.Duration {
+	if raceDetectorEnabled {
+		return 1 * time.Second
+	}
+	return 250 * time.Millisecond
+}
+
 func postSyncTest(app *nsgotest.App, fn func()) {
 	app.Post(fn)
 	app.Settle()
@@ -198,8 +205,8 @@ func TestFocusRegainNoOpDoesNotTriggerRefreshStormOrStallUI(t *testing.T) {
 	if jvmReqAfter != jvmReqBefore {
 		t.Fatalf("no-op focus regain re-parsed JVM layout (%d -> %d)", jvmReqBefore, jvmReqAfter)
 	}
-	if maxPostLatency > 250*time.Millisecond {
-		t.Fatalf("UI engine post latency during focus regain too high: %v", maxPostLatency)
+	if maxAllowed := focusRegainMaxPostLatency(); maxPostLatency > maxAllowed {
+		t.Fatalf("UI engine post latency during focus regain too high: %v (max %v)", maxPostLatency, maxAllowed)
 	}
 }
 
@@ -624,8 +631,8 @@ func TestFocusRegainDetectsUnexpandedSubdirExternalEditAndNoOpStaysZeroWrites(t 
 	app.SetEnvironment(activeEnv)
 	pingStart := time.Now()
 	postSyncTest(app, func() {})
-	if d := time.Since(pingStart); d > 250*time.Millisecond {
-		t.Fatalf("initial focus regain stalled UI thread: %v", d)
+	if d, maxAllowed := time.Since(pingStart), focusRegainMaxPostLatency(); d > maxAllowed {
+		t.Fatalf("initial focus regain stalled UI thread: %v (max %v)", d, maxAllowed)
 	}
 	app.Advance(250 * time.Millisecond)
 
