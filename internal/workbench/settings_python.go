@@ -330,6 +330,19 @@ func (w *workbench) pythonLSPConfigFor(root string, interp workspace.PythonInter
 	}
 }
 
+func pythonInterpreterEqual(a, b workspace.PythonInterpreter) bool {
+	return a.ID == b.ID &&
+		a.Name == b.Name &&
+		a.Path == b.Path &&
+		a.Version == b.Version &&
+		a.Kind == b.Kind &&
+		a.VenvRoot == b.VenvRoot &&
+		a.StdlibPath == b.StdlibPath &&
+		a.Valid == b.Valid &&
+		a.ManagedByProject == b.ManagedByProject &&
+		slices.Equal(a.SitePackages, b.SitePackages)
+}
+
 func (w *workbench) watchPythonSettings(cx *core.Scope, tree *projectTree) {
 	cx.Effect(func() {
 		w.pythonRevision.Get()
@@ -356,11 +369,15 @@ func (w *workbench) watchPythonSettings(cx *core.Scope, tree *projectTree) {
 					return
 				}
 				prev := tree.pythonSDK.GetUntracked()
-				changed := prev.Path != staticInterp.Path || !slices.Equal(prev.SitePackages, staticInterp.SitePackages) || prev.Version != staticInterp.Version
-				tree.pythonSDK.Set(staticInterp)
-				if changed {
+				dirsChanged := prev.Path != staticInterp.Path || prev.StdlibPath != staticInterp.StdlibPath || !slices.Equal(prev.SitePackages, staticInterp.SitePackages)
+				if dirsChanged {
 					tree.externalDirs = make(map[string]*workspace.Folder)
-					tree.revision.Update(func(n int) int { return n + 1 })
+				}
+				if !pythonInterpreterEqual(prev, staticInterp) {
+					// Updating tree.pythonSDK notifies Python UI/LSP subscribers
+					// (including External Libraries) directly without bumping
+					// tree.revision, which tracks project filesystem changes.
+					tree.pythonSDK.Set(staticInterp)
 				}
 				// Push updated Python configuration to active basedpyright session if running.
 				cfg := w.pythonLSPConfigFor(rootPath, staticInterp)
@@ -395,8 +412,10 @@ func (w *workbench) watchPythonSettings(cx *core.Scope, tree *projectTree) {
 							cur := tree.pythonSDK.GetUntracked()
 							if cur.Path != probed.Path || cur.Version != probed.Version ||
 								cur.StdlibPath != probed.StdlibPath || !slices.Equal(cur.SitePackages, probed.SitePackages) {
+								if cur.Path != probed.Path || cur.StdlibPath != probed.StdlibPath || !slices.Equal(cur.SitePackages, probed.SitePackages) {
+									tree.externalDirs = make(map[string]*workspace.Folder)
+								}
 								tree.pythonSDK.Set(probed)
-								tree.revision.Update(func(n int) int { return n + 1 })
 								if cfg := w.pythonLSPConfigFor(rootPath, probed); cfg != nil {
 									go func() {
 										_ = tree.lsp.router.DidChangeConfiguration(ctx, "basedpyright", cfg)

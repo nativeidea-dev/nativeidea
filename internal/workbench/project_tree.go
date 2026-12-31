@@ -357,7 +357,7 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		dotnetModel:  core.NewSignalFunc(w.cx, workspace.DotnetWorkspaceModel{}, nil),
 		swiftModel:   core.NewSignalFunc(w.cx, workspace.SwiftWorkspaceModel{}, nil),
 		goSDKVersion: core.NewSignal(w.cx, strings.TrimPrefix(runtime.Version(), "go")),
-		pythonSDK:    core.NewSignalFunc(w.cx, workspace.PythonInterpreter{}, nil),
+		pythonSDK:    core.NewSignalFunc(w.cx, workspace.PythonInterpreter{}, pythonInterpreterEqual),
 		externalDirs: make(map[string]*workspace.Folder),
 		jarEntries:   make(map[string][]string),
 		problems:     newGoProblems(w.cx), terminals: newProjectTerminal(w.cx), pythonConsole: newProjectPythonConsole(w.cx), plots: newProjectPlots(w.cx), jupyter: newProjectJupyter(w.cx), docks: w.newProjectDocks(),

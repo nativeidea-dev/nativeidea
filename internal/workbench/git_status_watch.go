@@ -314,6 +314,7 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 				return
 			case <-timer.C:
 			}
+			postSyncGen := tree.focusGitMeta.syncedGen()
 			roots, expanded = snap.get()
 			gitMetaHash = computeGitMetadataFingerprint(roots)
 			metaHash, dirMtime = computeGitWatchFingerprintWithMeta(tree.root.Path, gitMetaHash, expanded)
@@ -321,6 +322,7 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 			lastMetaHash = metaHash
 			lastExpanded = expanded
 			lastDirMtime = dirMtime
+			lastSyncGen = postSyncGen
 			tree.focusGitMeta.update(gitMetaHash)
 			cx.Post(func() {
 				if ctx.Err() != nil || !w.gitIntegrationEnabled() || g.busy.Get() {

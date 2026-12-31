@@ -422,12 +422,12 @@ func resolveExternalLibraryPathInRoots(roots []string, path string) (string, str
 }
 
 func (t *projectTree) pythonExternalLibraryNode(tr locales.Messages, open map[string]bool) (base.TreeItem, bool) {
-	py := t.pythonSDK.Get()
-	if !py.Valid || py.Path == "" {
-		return base.TreeItem{}, false
-	}
 	hasPythonOverride := t.w.pythonProjectPreferences.Get()[t.root.Path].InterpreterPath != ""
 	if !hasPythonOverride && !t.isPythonProject() {
+		return base.TreeItem{}, false
+	}
+	py := t.pythonSDK.Get()
+	if !py.Valid || py.Path == "" {
 		return base.TreeItem{}, false
 	}
 	ver := py.Version

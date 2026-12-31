@@ -867,3 +867,82 @@ func TestFocusRegainBackgroundProjectTabDetectsExternalGitChanges(t *testing.T) 
 	postSyncTest(app, func() { w.switchProjectTab(tabA) })
 	app.WaitFor("id:git.branch >> text:bg-feature", uiWait)
 }
+
+func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless host controls lifecycle and tree state directly")
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.py"), []byte("print('hello')\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extStdlib := filepath.Join(t.TempDir(), "py-stdlib")
+	if err := os.MkdirAll(extStdlib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	activeEnv := core.Environment{
+		OS:        core.OSWindows,
+		Idiom:     core.IdiomDesktop,
+		Locale:    "en",
+		Lifecycle: core.LifecycleActive,
+	}
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, dir)
+		return w.view()
+	}, nsgotest.Size(1120, 760), nsgotest.Environment(activeEnv))
+
+	app.WaitFor("id:folder-entries >> text:main.py", uiWait)
+
+	// If a live python3 interpreter is available on this host, wait for
+	// watchPythonSettings's async static resolve + live probe to finish and
+	// confirm neither bumps tree.revision.
+	if pyPath, err := exec.LookPath("python3"); err == nil {
+		if probed, pErr := workspace.ProbePythonInterpreter(t.Context(), pyPath, true); pErr == nil && probed.StdlibPath != "" {
+			app.WaitUntil(uiWait, func() bool {
+				ready := false
+				postSyncTest(app, func() {
+					if tree := w.project.Get(); tree != nil {
+						sdk := tree.pythonSDK.GetUntracked()
+						ready = sdk.Valid && sdk.StdlibPath != ""
+					}
+				})
+				return ready
+			})
+		}
+	}
+
+	var revBefore int
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		revBefore = tree.revision.GetUntracked()
+		if revBefore != 0 {
+			t.Errorf("watchPythonSettings bumped tree.revision on project open: got %d, want 0", revBefore)
+		}
+		// Updating tree.pythonSDK reactively refreshes External Libraries without bumping tree.revision.
+		tree.pythonSDKRequest++
+		tree.pythonSDK.Set(workspace.PythonInterpreter{
+			Path:       "/fake/bin/python3",
+			Version:    "3.12.9",
+			Valid:      true,
+			StdlibPath: extStdlib,
+		})
+		tree.expanded.Set([]string{".", externalLibrariesRootID, externalPythonSDKID})
+	})
+
+	app.WaitFor("id:folder-entries >> text:Python 3.12.9", uiWait)
+
+	var revAfter int
+	postSyncTest(app, func() {
+		revAfter = w.project.Get().revision.GetUntracked()
+	})
+	if revAfter != revBefore {
+		t.Fatalf("updating tree.pythonSDK bumped tree.revision (%d -> %d)", revBefore, revAfter)
+	}
+}
