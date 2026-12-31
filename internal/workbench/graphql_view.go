@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -354,4 +355,26 @@ func (w *workbench) graphqlResultView(cx *core.Scope, tree *projectTree) core.No
 			}}
 		}),
 	}}
+}
+
+func httpResponseSize(tr locales.Messages, bytes int64) string {
+	switch {
+	case bytes >= 1<<20:
+		return tr.HttpResponseMegabytes(fmt.Sprintf("%.1f", float64(bytes)/(1<<20)))
+	case bytes >= 1<<10:
+		return tr.HttpResponseKilobytes(fmt.Sprintf("%.1f", float64(bytes)/(1<<10)))
+	default:
+		return tr.HttpResponseBytes(fmt.Sprint(bytes))
+	}
+}
+
+func httpStatusRole(status int) string {
+	switch {
+	case status == 0 || status >= 400:
+		return "danger"
+	case status >= 300:
+		return "warning"
+	default:
+		return "success"
+	}
 }

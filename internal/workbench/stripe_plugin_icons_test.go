@@ -184,11 +184,11 @@ contributes:
 		}
 	}
 
-	// Database Explorer appears on the right stripe below Notifications and Endpoints.
-	endpointsBounds := app.Find("id:right-tool-stripe >> id:endpoints.toggle").Bounds()
+	// Database Explorer appears on the right stripe below Notifications.
+	notificationsBounds := app.Find("id:right-tool-stripe >> id:notifications.toggle").Bounds()
 	dbBounds := app.Find("id:right-tool-stripe >> id:" + pluginPanePrefix + "nativeidea.database.explorer.toggle").Bounds()
-	if dbBounds.Origin.Y <= endpointsBounds.Origin.Y {
-		t.Fatalf("right stripe Database at Y=%.1f should be below Endpoints at Y=%.1f", dbBounds.Origin.Y, endpointsBounds.Origin.Y)
+	if dbBounds.Origin.Y <= notificationsBounds.Origin.Y {
+		t.Fatalf("right stripe Database at Y=%.1f should be below Notifications at Y=%.1f", dbBounds.Origin.Y, notificationsBounds.Origin.Y)
 	}
 
 	// Verify static Database tool windows resolve to icons.ToolDatabase and hidden

@@ -33,7 +33,6 @@ func (w *workbench) editorGutterIcons(cx *core.Scope, b *buffer, readOnly bool) 
 	pyIcons := w.watchPythonGutterIcons(cx, b, readOnly)
 	springIcons := w.watchSpringGutterIcons(cx, b, readOnly)
 	javaIcons := w.watchJavaGutterIcons(cx, b, readOnly)
-	endpointIcons := w.watchEndpointGutterIcons(cx, b, readOnly)
 	pluginIcons := w.watchPluginGutterIcons(cx, b)
 	colors := w.watchColorGutterIcons(cx, b)
 	return core.NewMemoFunc(cx, func() []editorGutterIcon {
@@ -57,10 +56,6 @@ func (w *workbench) editorGutterIcons(cx *core.Scope, b *buffer, readOnly bool) 
 				}
 			}
 			if prefs.shows(gutterRun) {
-				for _, block := range b.httpBlocks.Get() {
-					marks = append(marks, editorGutterIcon{line: block.Line, group: gutterRun,
-						icon: icons.GutterRun, label: tr.Run(), run: func() { w.runHTTPRequests(b, false, block.Line) }})
-				}
 				for _, endpoint := range w.graphqlConfigEndpoints(b) {
 					marks = append(marks, editorGutterIcon{line: endpoint.Line, group: gutterRun,
 						icon: icons.GutterRun, label: tr.GraphQLRerunIntrospection(), run: func() {
@@ -81,7 +76,7 @@ func (w *workbench) editorGutterIcons(cx *core.Scope, b *buffer, readOnly bool) 
 				}
 			}
 		}
-		return append(append(append(append(append(append(append(marks, goIcons()...), pyIcons()...), springIcons()...), endpointIcons()...), pluginIcons()...), javaIcons()...), colors()...)
+		return append(append(append(append(append(append(marks, goIcons()...), pyIcons()...), springIcons()...), pluginIcons()...), javaIcons()...), colors()...)
 	}, nil).Get
 }
 

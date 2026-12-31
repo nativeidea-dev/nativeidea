@@ -87,20 +87,3 @@ func TestHTTPRedirectKeepsMethodAndScopesCredentials(t *testing.T) {
 		}
 	}
 }
-
-func TestHTTPResolvesRelativeURLAndReportsMissingVariables(t *testing.T) {
-	folder, err := OpenFolder(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := ParseHTTPFile("@host = localhost:8080\nGET /status\nHost: {{host}}\n")
-	req, err := folder.ResolveHTTPRequest(context.Background(), "request.http", file.Requests[0], file.Variables, HTTPEnvironments{}, "")
-	if err != nil || req.URL != "http://localhost:8080/status" {
-		t.Fatalf("relative URL resolved to %q with %v", req.URL, err)
-	}
-	file = ParseHTTPFile("@part = {{nested}}\nGET http://localhost/{{part}}/{{missing}}\n\n< {{filename}}\n")
-	_, err = folder.ResolveHTTPRequest(context.Background(), "request.http", file.Requests[0], file.Variables, HTTPEnvironments{}, "")
-	if err == nil || !strings.Contains(err.Error(), "filename, missing, nested") {
-		t.Fatalf("unresolved variables: %v", err)
-	}
-}

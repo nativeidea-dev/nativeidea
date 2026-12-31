@@ -12,7 +12,7 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/remoteserver"
 )
 
-func TestNativeEndpointsProfilerServicesAndWelcomeDevContainer(t *testing.T) {
+func TestNativeProfilerServicesAndWelcomeDevContainer(t *testing.T) {
 	if nsgotest.Target() != "macos" {
 		t.Skip("requires the native macOS window host")
 	}
@@ -32,16 +32,8 @@ func TestNativeEndpointsProfilerServicesAndWelcomeDevContainer(t *testing.T) {
 	welcomeApp.Post(func() { wWelcome.openDevContainerFolder(dcDir) })
 	welcomeApp.WaitFor("id:project-trust.dialog", uiWait)
 
-	// 2. Real macOS workbench window exercising Endpoints, Profiler, Services, and Remote Host Resources.
+	// 2. Real macOS workbench window exercising Profiler, Services, and Remote Host Resources.
 	root := t.TempDir()
-	writeSearchFixture(t, root, "src/main/java/PingController.java", `import org.springframework.web.bind.annotation.*;
-@RestController
-@RequestMapping("/native")
-public class PingController {
-    @GetMapping("/ping")
-    public String ping() { return "pong"; }
-}
-`)
 	writeSearchFixture(t, root, "src/main/resources/application.properties", "server.port=8095\n")
 	writeSearchFixture(t, root, "app.js", "function start() {\n  return compute();\n}\nfunction compute() { return 1; }\n")
 	srcPath := filepath.ToSlash(filepath.Join(root, "app.js"))
@@ -56,13 +48,6 @@ public class PingController {
 
 	var w *workbench
 	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
-
-	// Endpoints tool window -> Open in HTTP Client
-	app.Post(func() { w.runAction(endpointsToolID) })
-	app.WaitFor(`id:endpoints.list >> text:"/native/ping"`, uiWait)
-	app.Press("id:endpoints.open-http")
-	app.WaitFor("id:http-toolbar", uiWait)
-	app.WaitFor(`id:document-editor >> text:"GET http://localhost:8095/native/ping"`, uiWait)
 
 	// Profiler tool window -> Hot Spots -> jump to source
 	app.Post(func() { w.openProfileSnapshot(w.project.Get(), "snap.cpuprofile") })

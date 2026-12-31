@@ -268,7 +268,6 @@ func (w *workbench) registerActions() actionCatalog {
 	actions = append(actions, w.gitChangelistActions()...)
 	actions = append(actions, w.deploymentActions(projectRequired)...)
 	actions = append(actions, w.todoActions(projectRequired)...)
-	actions = append(actions, w.httpActions(projectRequired, editableRequired)...)
 	actions = append(actions, w.graphqlActions(projectRequired, editableRequired)...)
 	actions = append(actions, w.graphqlIntrospectionActions(editableRequired)...)
 	actions = append(actions, w.frameworkActions(projectRequired)...)

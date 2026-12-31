@@ -614,7 +614,7 @@ func (w *workbench) findResultsDockView(cx *core.Scope, tree *projectTree, dock 
 					Style: fill,
 					Children: []core.Node{
 						core.Dynamic(func(cx *core.Scope) core.Node {
-							if r.usages != nil || r.endpointUsages != nil {
+							if r.usages != nil {
 								return w.goUsagesResults(cx, tree, r)
 							}
 							return core.Group{
@@ -684,8 +684,6 @@ func (w *workbench) goUsagesResults(cx *core.Scope, tree *projectTree, results *
 					symbol := ""
 					if results.usages != nil {
 						symbol = filepath.Base(results.usages.symbol)
-					} else if results.endpointUsages != nil {
-						symbol = results.endpointUsages.label
 					}
 					return tr.NoUsages(symbol)
 				},

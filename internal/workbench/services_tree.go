@@ -6,7 +6,6 @@ import (
 	"math"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -26,83 +25,10 @@ const (
 	servicesGroupSpring  = "group:spring-boot"
 	servicesGroupDocker  = "group:docker"
 	servicesGroupTomcat  = "group:tomcat"
-	servicesGroupHTTP    = "group:http"
 	servicesRunPrefix    = "run:"
 	servicesDockerPref   = "docker:"
 	servicesTomcatPref   = "tomcat:"
-	servicesHTTPPrefix   = "http:"
 )
-
-func looksLikeHTTPTarget(rest, method string) bool {
-	if rest == "" {
-		return false
-	}
-	lower := strings.ToLower(rest)
-	if strings.HasPrefix(rest, "/") ||
-		strings.HasPrefix(rest, "{{") ||
-		strings.Contains(rest, "://") ||
-		strings.HasPrefix(lower, "localhost:") ||
-		strings.HasPrefix(rest, "127.0.0.1") ||
-		strings.HasPrefix(rest, "[::1]") {
-		return true
-	}
-	if method != "" && len(rest) >= len(method) && strings.EqualFold(rest[:len(method)], method) {
-		if len(rest) == len(method) || rest[len(method)] == ' ' || rest[len(method)] == '\t' {
-			return true
-		}
-	}
-	if !strings.ContainsAny(rest, " \t") && strings.ContainsAny(rest, "/:.") {
-		return true
-	}
-	return false
-}
-
-// httpDisplayTarget removes any redundant leading HTTP method prefix from an exchange label
-// so tree rows, history rows, and detail headers never render duplicate methods like "POST POST /api",
-// while preserving human-readable request names such as "Post Order" or "Get User Profile".
-func httpDisplayTarget(method, label string) string {
-	trimmedLabel := strings.TrimSpace(label)
-	trimmedMethod := strings.ToUpper(strings.TrimSpace(method))
-	if trimmedLabel == "" || trimmedMethod == "" {
-		return trimmedLabel
-	}
-	for {
-		if strings.EqualFold(trimmedLabel, trimmedMethod) {
-			return ""
-		}
-		if len(trimmedLabel) <= len(trimmedMethod) {
-			break
-		}
-		if !strings.EqualFold(trimmedLabel[:len(trimmedMethod)], trimmedMethod) {
-			break
-		}
-		rest := trimmedLabel[len(trimmedMethod):]
-		if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
-			break
-		}
-		next := strings.TrimSpace(rest)
-		if !looksLikeHTTPTarget(next, trimmedMethod) {
-			break
-		}
-		trimmedLabel = next
-	}
-	return trimmedLabel
-}
-
-func httpMethodColorRole(method string) string {
-	switch strings.ToUpper(strings.TrimSpace(method)) {
-	case "GET", "HEAD":
-		return "success"
-	case "POST":
-		return "warning"
-	case "PUT", "PATCH":
-		return "info"
-	case "DELETE":
-		return "danger"
-	default:
-		return "secondary"
-	}
-}
 
 func servicesGroupIDForType(typeID string) string {
 	switch typeID {
@@ -110,8 +36,6 @@ func servicesGroupIDForType(typeID string) string {
 		return servicesGroupDocker
 	case "tomcat":
 		return servicesGroupTomcat
-	case "http":
-		return servicesGroupHTTP
 	default:
 		return servicesGroupPrefix + typeID
 	}
@@ -139,10 +63,6 @@ type serviceTreeRow struct {
 	container      string
 	composeProject string
 	tomcatID       string
-	exchangeID     string
-	httpCode       int
-	httpMethod     string
-	httpCodeText   string
 	totalCount     int
 	runCount       int
 	statusChildren []serviceTreeRow
@@ -823,56 +743,6 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 		}
 	}
 
-	// 5. HTTP Requests group (only when recorded exchanges exist, a request is running, or explicitly added/opened).
-	if tree.http != nil {
-		entries := tree.http.entries.Get()
-		httpRunning := tree.http.running.Get() != nil
-		if len(entries) > 0 || httpRunning || explicit[servicesGroupHTTP] {
-			model.hasAnyConfigured = true
-			var children []serviceTreeRow
-			for _, entry := range entries {
-				if hideStopped && !httpRunning {
-					continue
-				}
-				code := strconv.Itoa(entry.Code)
-				if entry.Code == 0 {
-					code = tr.HttpHistoryErrorStatus()
-				}
-				method := strings.ToUpper(strings.TrimSpace(entry.Method))
-				displayTarget := httpDisplayTarget(method, entry.Label)
-				if !matchesFilter(displayTarget, method+" "+code) {
-					continue
-				}
-				failed := entry.Code == 0 || entry.Code >= 400
-				finished := entry.Code > 0 && entry.Code < 400
-				children = append(children, serviceTreeRow{
-					id:           servicesHTTPPrefix + entry.ID,
-					parentID:     servicesGroupHTTP,
-					groupType:    "http",
-					label:        displayTarget,
-					secondary:    entry.Time.Local().Format("15:04:05"),
-					icon:         icons.HTTP,
-					running:      false,
-					failed:       failed,
-					finished:     finished,
-					exchangeID:   entry.ID,
-					httpCode:     entry.Code,
-					httpMethod:   method,
-					httpCodeText: code,
-				})
-			}
-			if len(children) > 0 || httpRunning || explicit[servicesGroupHTTP] {
-				addGroup(servicesGroupHTTP, "http", tr.ServicesHTTPRequests(), icons.HTTP, children)
-				if httpRunning {
-					if grp, ok := model.byID[servicesGroupHTTP]; ok {
-						grp.running = true
-						model.byID[servicesGroupHTTP] = grp
-					}
-				}
-			}
-		}
-	}
-
 	// Unified status folders when Group by Type is off and Group by Status is on (no duplicate status folders).
 	if !groupByType && groupByStatus && len(flatStatusRows) > 0 {
 		model.items = append(model.items, buildChildrenItems("all", flatStatusRows)...)
@@ -975,12 +845,6 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree, treeMode
 			desktop.MenuItem{Label: tr.ServicesAddTomcatServer(), Icon: menuIcon(icons.Tomcat), OnSelect: func() {
 				w.addTomcatConfigAndSelect(tree)
 			}},
-			desktop.MenuItem{Label: tr.ServicesAddHTTPRequest(), Icon: menuIcon(icons.HTTPClient), OnSelect: func() {
-				svc.showGroup(servicesGroupHTTP)
-				svc.selectNode(servicesGroupHTTP)
-				w.refreshHTTPHistory(tree)
-				w.runAction(httpNewID)
-			}},
 		)
 		return items
 	})
@@ -1064,7 +928,7 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree, treeMode
 				Disabled: !hasSel,
 				OnSelect: func() {
 					if hasSel {
-						lbl := firstNonEmpty(curRow.label, curRow.httpMethod, sel)
+						lbl := firstNonEmpty(curRow.label, sel)
 						svc.openServiceTab(sel, lbl, curRow.icon)
 					}
 				},
@@ -1215,10 +1079,6 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree, treeMode
 					}
 				case r.tomcatID != "":
 					svc.tomcatSelected.Set(r.tomcatID)
-				case r.exchangeID != "":
-					w.selectHTTPExchange(tree, r.exchangeID)
-				case id == servicesGroupHTTP:
-					w.refreshHTTPHistory(tree)
 				}
 			}
 		},
@@ -1414,7 +1274,7 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree, treeMode
 						},
 						StyleFunc: func() core.Style {
 							cur, found := currentRow()
-							if info.Entry().Folder || !found || cur.isGroup || cur.exchangeID != "" || cur.debugging || (!cur.running && !cur.failed) {
+							if info.Entry().Folder || !found || cur.isGroup || cur.debugging || (!cur.running && !cur.failed) {
 								return core.Style{Display: core.DisplayNone}
 							}
 							bg := role(cx, "success")()
@@ -1454,55 +1314,6 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree, treeMode
 				Children: []core.Node{startingSpinner, staticIconGroup},
 			}
 
-			httpBadge := core.View{
-				Style: core.Style{Padding: core.Symmetric(1, 5), CornerRadius: 4, BorderWidth: 1, FlexShrink: core.NoShrink},
-				StyleFunc: func() core.Style {
-					cur, found := currentRow()
-					if !found || cur.exchangeID == "" {
-						return core.Style{Display: core.DisplayNone}
-					}
-					c := role(cx, httpStatusRole(cur.httpCode))()
-					return core.Style{
-						Background:  ui.Mix(cx.Palette().Surface, c, 0.14),
-						BorderColor: ui.Mix(cx.Palette().Surface, c, 0.34),
-					}
-				},
-				Children: []core.Node{
-					core.Text{
-						ContentFunc: func() string {
-							if cur, found := currentRow(); found && cur.exchangeID != "" {
-								return cur.httpCodeText
-							}
-							return ""
-						},
-						Style: core.Style{FontFamily: codeFont, FontSize: labelSize - 1, FontWeight: ui.Semibold},
-						StyleFunc: func() core.Style {
-							if cur, found := currentRow(); found && cur.exchangeID != "" {
-								return core.Style{Color: role(cx, httpStatusRole(cur.httpCode))()}
-							}
-							return core.Style{}
-						},
-					},
-				},
-			}
-
-			httpMethodText := core.Text{
-				ContentFunc: func() string {
-					if cur, found := currentRow(); found && cur.exchangeID != "" {
-						return cur.httpMethod
-					}
-					return ""
-				},
-				Style: core.Style{FontFamily: codeFont, FontSize: labelSize - 1, FontWeight: ui.Semibold, FlexShrink: core.NoShrink},
-				StyleFunc: func() core.Style {
-					cur, found := currentRow()
-					if !found || cur.exchangeID == "" || cur.httpMethod == "" {
-						return core.Style{Display: core.DisplayNone}
-					}
-					return core.Style{Color: role(cx, httpMethodColorRole(cur.httpMethod))()}
-				},
-			}
-
 			return core.View{
 				TestIDFunc: func() string {
 					if id := info.Entry().ID; id != "" {
@@ -1525,9 +1336,6 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree, treeMode
 					if !found {
 						return
 					}
-					if cur.exchangeID != "" {
-						w.selectHTTPExchange(tree, cur.exchangeID)
-					}
 					items := w.serviceNodeContextMenu(cx, tree, cur)
 					if len(items) > 0 {
 						showPopupMenu(cx, items, ev.PagePosition, svc.treeRef.Focus)
@@ -1536,8 +1344,6 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree, treeMode
 				Children: []core.Node{
 					disclosure,
 					iconWithBadge,
-					httpBadge,
-					httpMethodText,
 					core.Text{
 						ContentFunc: func() string {
 							if cur, found := currentRow(); found {
@@ -1550,11 +1356,11 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree, treeMode
 						StyleFunc: func() core.Style {
 							cur, found := currentRow()
 							st := w.textStyle(bodySize)
-							if found && !cur.isGroup && cur.running && cur.exchangeID == "" {
+							if found && !cur.isGroup && cur.running {
 								st.FontWeight = ui.Bold
 								st.Color = role(cx, "strong")()
 							}
-							if found && cur.failed && cur.exchangeID == "" {
+							if found && cur.failed {
 								st.Color = cx.Palette().Danger
 							}
 							return st
@@ -1609,7 +1415,6 @@ func (w *workbench) serviceNodeContextMenu(cx *core.Scope, tree *projectTree, r 
 			var stopConfigIDs []string
 			var startContainers, stopContainers []string
 			var startTomcats, stopTomcats []string
-			hasHTTP := false
 			for _, ch := range children {
 				switch {
 				case ch.configID != "":
@@ -1630,8 +1435,6 @@ func (w *workbench) serviceNodeContextMenu(cx *core.Scope, tree *projectTree, r 
 					} else {
 						startTomcats = append(startTomcats, ch.tomcatID)
 					}
-				case ch.exchangeID != "":
-					hasHTTP = true
 				}
 			}
 			if len(startConfigs) > 0 || len(startContainers) > 0 || len(startTomcats) > 0 {
@@ -1664,11 +1467,6 @@ func (w *workbench) serviceNodeContextMenu(cx *core.Scope, tree *projectTree, r 
 					}
 				}})
 			}
-			if hasHTTP {
-				items = append(items, desktop.MenuItem{Label: tr.ReloadHTTPHistory(), Icon: menuIcon(icons.Refresh), OnSelect: func() {
-					w.refreshHTTPHistory(tree)
-				}})
-			}
 		case "docker":
 			items = append(items, desktop.MenuItem{Label: tr.Refresh(), Icon: menuIcon(icons.Refresh), OnSelect: func() { w.refreshDockerContainers(tree) }})
 		case "docker-compose":
@@ -1686,11 +1484,6 @@ func (w *workbench) serviceNodeContextMenu(cx *core.Scope, tree *projectTree, r 
 			)
 		case "tomcat":
 			items = append(items, desktop.MenuItem{Label: tr.ServicesAddTomcatServer(), Icon: menuIcon(icons.Plus), OnSelect: func() { w.addTomcatConfigAndSelect(tree) }})
-		case "http":
-			items = append(items,
-				desktop.MenuItem{Label: tr.ServicesAddHTTPRequest(), Icon: menuIcon(icons.Plus), OnSelect: func() { w.runAction(httpNewID) }},
-				desktop.MenuItem{Label: tr.ReloadHTTPHistory(), Icon: menuIcon(icons.Refresh), OnSelect: func() { w.refreshHTTPHistory(tree) }},
-			)
 		default:
 			groupType := r.groupType
 			items = append(items,
@@ -1733,18 +1526,8 @@ func (w *workbench) serviceNodeContextMenu(cx *core.Scope, tree *projectTree, r 
 		}
 		if r.baseURL != "" {
 			url := r.baseURL
-			serviceName := r.label
 			items = append(items,
 				desktop.MenuItem{Label: tr.ServicesOpenInBrowser(), Icon: menuIcon(icons.ExternalLink), OnSelect: func() { w.cx.OpenURL(url, nil) }},
-				desktop.MenuItem{Label: tr.EndpointsOpenInHTTPClient(), Icon: menuIcon(icons.HTTPClient), OnSelect: func() {
-					w.openEndpointInHTTPClient(tree, workspace.Endpoint{
-						Method:    "GET",
-						Path:      "/",
-						BaseURL:   url,
-						Framework: "Spring",
-						Handler:   serviceName,
-					})
-				}},
 				desktop.MenuItem{Label: tr.ServicesCopyBaseURL(), Icon: menuIcon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(url) }},
 			)
 		}
@@ -1780,43 +1563,6 @@ func (w *workbench) serviceNodeContextMenu(cx *core.Scope, tree *projectTree, r 
 			)
 		}
 		return items
-
-	case r.exchangeID != "":
-		exID := r.exchangeID
-		return []desktop.MenuItem{
-			{Label: tr.ServicesHTTPRerun(), Icon: menuIcon(icons.ServiceRerun), OnSelect: func() {
-				w.withHTTPExchange(tree, exID, func(ex *httpExchange) {
-					w.rerunHTTPExchange(tree, ex)
-				})
-			}},
-			{Label: tr.ServicesHTTPOpenSource(), Icon: menuIcon(icons.FileCode), OnSelect: func() {
-				w.openHTTPExchangeSource(tree, exID)
-			}},
-			{Label: tr.ServicesHTTPCopyCurl(), Icon: menuIcon(icons.Copy), OnSelect: func() {
-				if err := w.checkServiceTrust(tree, tree.trusted.GetUntracked()); err != nil {
-					if tree.http != nil {
-						tree.http.historyError.Set(err.Error())
-					}
-					return
-				}
-				w.withHTTPExchange(tree, exID, func(ex *httpExchange) {
-					if ex != nil {
-						w.cx.SetClipboard(ex.Request.Curl())
-					}
-				})
-			}},
-			{Separator: true},
-			{Label: tr.ServicesNewTab(), Icon: menuIcon(icons.ServiceNewTab), OnSelect: func() {
-				lbl := firstNonEmpty(r.label, r.httpMethod, r.id)
-				tree.services.openServiceTab(r.id, lbl, r.icon)
-			}},
-			{Label: tr.ServicesHTTPClearHistory(), Icon: menuIcon(icons.Delete), OnSelect: func() {
-				w.clearHTTPHistory(tree)
-				if tree.services != nil {
-					tree.services.selectNode(servicesGroupHTTP)
-				}
-			}},
-		}
 
 	case r.container != "":
 		cid := r.container

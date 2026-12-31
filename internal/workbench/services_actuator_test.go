@@ -298,10 +298,11 @@ public class OrderController {
 	app.WaitFor("id:services.actuator.copy-snippet", uiWait)
 	app.WaitFor("id:services.actuator.retry", uiWait)
 
-	// Mappings tab shows fallback banner AND statically discovered /api/orders endpoint!
+	// Mappings tab shows unavailable guidance card with Copy Config Snippet & Retry.
 	app.Press("id:services.detail.tab.mappings")
 	app.WaitFor("id:services.actuator.unavailable", uiWait)
-	app.WaitFor("id:services.mappings.row./api/orders", uiWait)
+	app.WaitFor("id:services.actuator.copy-snippet", uiWait)
+	app.WaitFor("id:services.actuator.retry", uiWait)
 }
 
 func TestServicesActuatorAndPerformanceRestrictedModeBlocked(t *testing.T) {

@@ -368,9 +368,6 @@ func (w *workbench) fetchActuatorEndpoint(tree *projectTree, configID, endpoint 
 					ep.unavailable.Set(true)
 					ep.unavailableNote.Set(err.Error())
 					ep.errorText.Set("")
-					if endpoint == servicesDetailTabMappings && tree.endpoints != nil && !tree.endpoints.loaded {
-						w.refreshEndpoints(tree)
-					}
 					return
 				}
 				ep.unavailable.Set(false)
@@ -628,7 +625,7 @@ func (w *workbench) actuatorTrustBar(cx *core.Scope, tree *projectTree, tr local
 	}
 }
 
-func (w *workbench) actuatorUnavailableCard(cx *core.Scope, tr locales.Messages, st *serviceActuatorState, onRetry func(), compact bool) core.Node {
+func (w *workbench) actuatorUnavailableCard(cx *core.Scope, tr locales.Messages, st *serviceActuatorState, onRetry func()) core.Node {
 	copyBtn := ui.Button{
 		TestID: "services.actuator.copy-snippet",
 		TextFunc: func() string {
@@ -650,34 +647,6 @@ func (w *workbench) actuatorUnavailableCard(cx *core.Scope, tr locales.Messages,
 		Variant:  ui.ButtonPrimary,
 		Size:     ui.SizeSmall,
 		OnPress:  onRetry,
-	}
-
-	if compact {
-		return core.View{
-			TestID: "services.actuator.unavailable",
-			Style: row.Merge(core.Style{
-				Gap:        8,
-				Padding:    core.Symmetric(6, 10),
-				Borders:    core.Edges{Bottom: 1},
-				FlexShrink: core.NoShrink,
-			}),
-			StyleFunc: func() core.Style {
-				return core.Style{
-					Background:  ui.Mix(cx.Palette().Surface, role(cx, "warning")(), 0.10),
-					BorderColor: role(cx, "line")(),
-				}
-			},
-			Children: []core.Node{
-				icons.View(icons.Info, 14, role(cx, "warning")),
-				core.Text{
-					ContentFunc: tr.ServicesMappingsFallbackBanner,
-					MaxLines:    2,
-					Style:       fill.Merge(core.Style{FontSize: labelSize}),
-				},
-				copyBtn,
-				retryBtn,
-			},
-		}
 	}
 
 	return core.View{
@@ -1079,7 +1048,7 @@ func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree,
 		if ep.unavailable.Get() && st.beans.Get() == nil {
 			return w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabBeans)
-			}, false)
+			})
 		}
 		if ep.loading.Get() && st.beans.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
@@ -1416,7 +1385,7 @@ func (w *workbench) servicesActuatorHealthView(cx *core.Scope, tree *projectTree
 		if ep.unavailable.Get() && st.health.Get() == nil {
 			return w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabHealth)
-			}, false)
+			})
 		}
 		if ep.loading.Get() && st.health.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
@@ -1455,7 +1424,41 @@ type mappingDisplayRow struct {
 	media      string
 	className  string
 	methodName string
-	staticEp   *workspace.Endpoint
+}
+
+func httpMethodBadgeColors(dark bool, method string) (fg, bg core.Color) {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "GET", "HEAD":
+		if dark {
+			return core.RGB(0x57965C), core.RGB(0x253627)
+		}
+		return core.RGB(0x208A3C), core.RGB(0xE9F5E6)
+	case "POST":
+		if dark {
+			return core.RGB(0x548AF7), core.RGB(0x25324D)
+		}
+		return core.RGB(0x3574F0), core.RGB(0xE7EFFD)
+	case "PUT":
+		if dark {
+			return core.RGB(0xE0861F), core.RGB(0x45322B)
+		}
+		return core.RGB(0xC27D04), core.RGB(0xFFF4EB)
+	case "PATCH":
+		if dark {
+			return core.RGB(0x36A8A8), core.RGB(0x1E3A3A)
+		}
+		return core.RGB(0x0E8A8A), core.RGB(0xE6F7F7)
+	case "DELETE":
+		if dark {
+			return core.RGB(0xDB5C5C), core.RGB(0x402929)
+		}
+		return core.RGB(0xDB3B4B), core.RGB(0xFFF2F3)
+	default:
+		if dark {
+			return core.RGB(0xCED0D6), core.RGB(0x393B40)
+		}
+		return core.RGB(0x5A5D6B), core.RGB(0xEBECF0)
+	}
 }
 
 func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTree, configID string, isActive func() bool, baseURL func() string, runAction func(), hasCfg bool) core.Node {
@@ -1466,9 +1469,6 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 	cx.Effect(func() {
 		if w.shouldAutoFetchActuator(cx, tree, ep, isActive, st.mappings.Get() != nil) {
 			w.fetchActuatorEndpoint(tree, configID, servicesDetailTabMappings)
-		}
-		if ep.unavailable.Get() && st.mappings.Get() == nil && tree.endpoints != nil && !tree.endpoints.loaded {
-			w.refreshEndpoints(tree)
 		}
 	})
 
@@ -1513,47 +1513,10 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 			}
 			return out
 		}
-
-		// Static source endpoint fallback when live Actuator mappings are unavailable.
-		if ep.unavailable.Get() && tree.endpoints != nil {
-			for _, item := range tree.endpoints.items.Get() {
-				if !strings.HasPrefix(item.Framework, "Spring") && item.Framework != "" {
-					continue
-				}
-				meth := strings.ToUpper(firstNonEmpty(item.Method, "ANY"))
-				if methodFilter != "" && methodFilter != "ALL" && meth != methodFilter {
-					continue
-				}
-				if q != "" && !strings.Contains(strings.ToLower(meth+" "+item.Path+" "+item.Handler+" "+item.File), q) {
-					continue
-				}
-				epCopy := item
-				out = append(out, mappingDisplayRow{
-					id:       "static:" + item.ID(),
-					method:   meth,
-					pattern:  item.Path,
-					handler:  item.Handler,
-					staticEp: &epCopy,
-				})
-			}
-		}
 		return out
 	}, nil)
 
 	jumpMapping := func(r mappingDisplayRow) {
-		if r.staticEp != nil {
-			w.jumpToEndpointSource(tree, *r.staticEp)
-			return
-		}
-		// Prefer exact static endpoint match if already indexed, otherwise resolve Java/Kotlin class off-engine.
-		if tree.endpoints != nil {
-			for _, item := range tree.endpoints.items.GetUntracked() {
-				if item.Path == r.pattern && (strings.EqualFold(item.Method, r.method) || r.method == "ANY") {
-					w.jumpToEndpointSource(tree, item)
-					return
-				}
-			}
-		}
 		moduleDir := ""
 		if cfg, ok := w.findRunConfigByID(tree, configID); ok {
 			moduleDir = cfg.ModuleDir
@@ -1576,20 +1539,6 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 		return base + pat
 	}
 
-	openMappingHTTP := func(r mappingDisplayRow) {
-		meth := r.method
-		if meth == "" || meth == "ANY" {
-			meth = "GET"
-		}
-		w.openEndpointInHTTPClient(tree, workspace.Endpoint{
-			Method:    meth,
-			Path:      firstNonEmpty(r.pattern, "/"),
-			BaseURL:   baseURL(),
-			Framework: "Spring",
-			Handler:   r.handler,
-		})
-	}
-
 	toolbar := core.View{
 		Role:  core.RoleToolbar,
 		Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(4, 8), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
@@ -1610,13 +1559,13 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 			},
 			ui.Select[string]{
 				TestID:    "services.mappings.method",
-				LabelFunc: tr.EndpointsMethodFilter,
+				LabelFunc: tr.ServicesMappingsMethodFilter,
 				Style:     core.Style{Width: core.Pt(88)},
 				Value:     st.mappingsMethod.Get,
 				OnChange:  st.mappingsMethod.Set,
 				OptionsFunc: func() []ui.Option[string] {
 					return []ui.Option[string]{
-						{Value: "ALL", Label: tr.EndpointsAllMethods()},
+						{Value: "ALL", Label: tr.ServicesMappingsAllMethods()},
 						{Value: "GET", Label: "GET"},
 						{Value: "POST", Label: "POST"},
 						{Value: "PUT", Label: "PUT"},
@@ -1689,7 +1638,6 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 					menuIcon := func(icon glyph) desktop.MenuIcon { return desktop.MenuIcon{SVG: icon.SVG(cx.Dark(), 16)} }
 					showPopupMenu(cx, []desktop.MenuItem{
 						{Label: tr.ServicesMappingsJumpSource(), Icon: menuIcon(icons.Locate), OnSelect: func() { jumpMapping(m) }},
-						{Label: tr.EndpointsOpenInHTTPClient(), Icon: menuIcon(icons.HTTPClient), OnSelect: func() { openMappingHTTP(m) }},
 						{Label: tr.ServicesMappingsCopyURL(), Icon: menuIcon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(fullURLFor(m)) }},
 					}, ev.PagePosition, nil)
 				},
@@ -1709,7 +1657,7 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 							if m, ok := get(); ok {
 								meth = m.method
 							}
-							fg, bg := endpointMethodColors(cx.Dark(), meth)
+							fg, bg := httpMethodBadgeColors(cx.Dark(), meth)
 							return core.Style{Background: bg, Color: fg}
 						},
 						Children: []core.Node{
@@ -1726,7 +1674,7 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 									if m, ok := get(); ok {
 										meth = m.method
 									}
-									fg, _ := endpointMethodColors(cx.Dark(), meth)
+									fg, _ := httpMethodBadgeColors(cx.Dark(), meth)
 									return core.Style{Color: fg}
 								},
 							},
@@ -1762,11 +1710,6 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 						MaxLines: 1,
 						Style:    core.Style{MaxWidth: core.Pt(160), FontSize: labelSize - 1, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 					},
-					iconButton(cx, "", tr.EndpointsOpenInHTTPClient, icons.HTTPClient, 20, func() {
-						if m, ok := get(); ok {
-							openMappingHTTP(m)
-						}
-					}),
 					iconButton(cx, "", tr.ServicesMappingsCopyURL, icons.Copy, 20, func() {
 						if m, ok := get(); ok {
 							w.cx.SetClipboard(fullURLFor(m))
@@ -1787,24 +1730,9 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 			}}
 		}
 		if ep.unavailable.Get() && st.mappings.Get() == nil {
-			banner := w.actuatorUnavailableCard(cx, tr, st, func() {
+			return w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabMappings)
-			}, true)
-			if len(rowsMemo.Get()) == 0 {
-				return core.View{
-					Style: fill,
-					Children: []core.Node{
-						banner,
-						core.View{Style: fill.Merge(center), Children: []core.Node{
-							core.Text{ContentFunc: tr.ServicesMappingsEmpty, Style: core.Style{Color: core.ColorTextMuted}},
-						}},
-					},
-				}
-			}
-			return core.View{
-				Style:    fill,
-				Children: []core.Node{banner, list},
-			}
+			})
 		}
 		if len(rowsMemo.Get()) == 0 {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
@@ -2096,7 +2024,7 @@ func (w *workbench) servicesActuatorEnvView(cx *core.Scope, tree *projectTree, c
 		if ep.unavailable.Get() && st.env.Get() == nil {
 			return w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabEnv)
-			}, false)
+			})
 		}
 		if ep.loading.Get() && st.env.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{

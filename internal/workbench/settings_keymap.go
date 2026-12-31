@@ -117,14 +117,23 @@ func (w *workbench) keymapSettingsView(cx *core.Scope, d *settingsDialog) core.N
 		add,
 	}}
 	selectProfile := func(id string) { draft.Set(switchKeymapProfile(draft.Get(), id, w.actions, macOS)) }
+	hasAction := func(id string) bool {
+		return slices.ContainsFunc(w.actions, func(a workbenchAction) bool { return a.id == id })
+	}
 	modifiedCount := func() int {
 		profile := selectedKeymapProfileWithCustom(draft.Get(), customProfiles.Get(), macOS)
 		if custom, ok := customProfiles.Get()[profile]; ok {
-			return len(custom.Overrides)
+			count := 0
+			for key := range custom.Overrides {
+				if hasAction(key) {
+					count++
+				}
+			}
+			return count
 		}
 		count := 0
 		for key := range draft.Get() {
-			if key != keymapProfileSetting && key != keymapCustomProfilesSetting {
+			if key != keymapProfileSetting && key != keymapCustomProfilesSetting && hasAction(key) {
 				count++
 			}
 		}

@@ -131,9 +131,6 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 	w.watchEditorFind(cx, b)
 	w.watchEditorOutline(cx, b)
 	w.watchSpelling(cx, b)
-	if w.project.GetUntracked() != nil {
-		w.watchHTTPBlocks(cx, b)
-	}
 	largeText := b.disk != nil && b.disk.LargeText()
 	layout := core.Untracked(cx, w.currentEditorGeneral.Get).layout(b.path.GetUntracked())
 	appearance := core.Untracked(cx, w.editorAppearancePreferences.Get)
@@ -201,9 +198,6 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 		})
 	}
 	return core.View{Style: fill, Children: []core.Node{
-		core.Show{When: func() bool { return isHTTPRequestFile(b.path.Get()) && w.bufferProjectTree(b) != nil }, Then: func(cx *core.Scope) core.Node {
-			return w.httpToolbar(cx, w.bufferProjectTree(b), b)
-		}},
 		core.Show{When: func() bool { return workspace.IsGraphQLFile(b.path.Get()) && w.bufferProjectTree(b) != nil }, Then: func(cx *core.Scope) core.Node {
 			return w.graphqlEditorToolbar(cx, w.bufferProjectTree(b), b)
 		}},
@@ -253,12 +247,6 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 				}
 				if b != w.active.Get() || !w.gutterIconPreferences.Get().shows(gutterRun) {
 					return
-				}
-				for _, block := range b.httpBlocks.Get() {
-					if block.Line == line {
-						w.runHTTPRequests(b, false, line)
-						return
-					}
 				}
 				for _, endpoint := range w.graphqlConfigEndpoints(b) {
 					if endpoint.Line == line && !w.project.Get().graphql.discovering.Get() && w.openDialog.Get() == "" {
@@ -443,11 +431,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 				e.OnCompletionRequest = func(request baseeditor.CompletionRequest) { w.liveTemplateCompletion(b, request) }
 			}
 		}
-		if isHTTPRequestFile(b.path.Get()) {
-			e.Completion = true
-			e.CompletionTriggerCharacters = w.mergedCompletionTriggerChars(b.fileType, []string{"/", " ", "}"})
-			e.OnCompletionRequest = func(request baseeditor.CompletionRequest) { w.httpCompletion(b, request) }
-			e.OnDefinitionRequest = func(request baseeditor.DefinitionRequest) { w.goEditorDeclaration(b, request) }
+		if isHTTPHighlightFile(b.path.Get()) {
 			e.Highlighter = func(string) baseeditor.Highlighter { return httpHighlighter{} }
 		} else {
 			bindEditorSyntax(cx, w, b, (*baseeditor.Editor)(&e))
@@ -637,18 +621,13 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 				if b.markdown != nil && w.pasteMarkdownImages(cx, b, event) {
 					return
 				}
-				if isHTTPRequestFile(b.path.Get()) {
-					if converted, ok := workspace.HTTPFromCurl(event.Text); ok {
-						event.Text = converted
-					}
-				}
 				before, version := b.text, b.version.Get()
 				paste(event)
 				if markPaste != nil && version != b.version.Get() {
 					markPaste(before)
 				}
 			}
-			if !b.isSystemReadOnly() && (b.markdown != nil || markPaste != nil || isHTTPRequestFile(b.path.GetUntracked())) {
+			if !b.isSystemReadOnly() && (b.markdown != nil || markPaste != nil) {
 				b.paste = func() { w.pasteEditorClipboard(cx, b, input.OnPaste) }
 				cx.Cleanup(func() { b.paste = nil })
 			}
@@ -736,14 +715,9 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 					a := w.actions.byID(goCompletionID)
 					cx.Effect(func() { w.bindActionKeys(cx, a) })
 				}
-				for _, action := range []struct {
-					match func(string) bool
-					id    string
-				}{{isHTTPRequestFile, httpRunID}, {workspace.IsGraphQLFile, graphqlRunID}} {
-					if action.match(b.path.Get()) {
-						a := w.actions.byID(action.id)
-						cx.Effect(func() { w.bindActionKeys(cx, a) })
-					}
+				if workspace.IsGraphQLFile(b.path.Get()) {
+					a := w.actions.byID(graphqlRunID)
+					cx.Effect(func() { w.bindActionKeys(cx, a) })
 				}
 				for _, id := range []string{navigateBackID, navigateForwardID, findInFileID, replaceInFileID, findNextID, findPreviousID, lastDockID, gitNextChangeID, gitPrevChangeID} {
 					a := w.actions.byID(id)

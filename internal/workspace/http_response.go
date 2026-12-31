@@ -17,6 +17,24 @@ import (
 	"golang.org/x/net/html"
 )
 
+const httpBodyLimit = 4 << 20
+
+type HTTPHeader struct{ Name, Value string }
+
+type HTTPRequest struct {
+	Method, URL, Body string
+	Headers           []HTTPHeader
+}
+
+func httpDefaultHeader(headers []HTTPHeader, name, value string) []HTTPHeader {
+	for _, header := range headers {
+		if strings.EqualFold(header.Name, name) {
+			return headers
+		}
+	}
+	return append(headers, HTTPHeader{name, value})
+}
+
 type HTTPRedirect struct{ Status, Location string }
 
 type HTTPResponse struct {

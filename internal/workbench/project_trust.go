@@ -86,7 +86,7 @@ func (w *workbench) guardExecutionActions(actions actionCatalog) {
 			goDeclarationID, goCompletionID, goFindUsagesID, reformatGoID, optimizeImportsID, codeCleanupID, renameGoID,
 			gitCommitID, gitCommitAndPushID, gitRollbackID, gitCreateRepoID, gitAddToVcsID, gitIgnoreSharedID, gitIgnoreLocalID,
 			gitStageID, gitUnstageID, gitNewBranchID, gitNewWorktreeID, gitStashID, gitUnstashID,
-			httpRunID, httpRunAllID, httpCurlID, httpPublicID, httpPrivateID, graphqlRunID, graphqlIntrospectID,
+			graphqlRunID, graphqlIntrospectID,
 			frameworksRunSelectedID, frameworksRailsRoutesID, frameworksRailsMigrateStatusID, frameworksRailsTestID,
 			deploymentUploadDefaultID, deploymentUploadID, deploymentDownloadDefaultID, deploymentDownloadID, deploymentDeleteID,
 			deploymentSyncDefaultID, deploymentSyncID, deploymentToggleAutoID, deploymentBrowseRemoteID, deploymentOpenBrowserID:

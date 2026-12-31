@@ -15,7 +15,7 @@ import (
 )
 
 func TestSpringBeanInjectionAndAOPGutterResolution(t *testing.T) {
-	files := []endpointSourceFile{
+	files := []sourceScanFile{
 		{
 			rel: "src/main/java/com/example/UserRepository.java",
 			ext: ".java",
@@ -165,72 +165,6 @@ public class LoggingAspect {
 	}
 	if adviceCount < 2 {
 		t.Fatalf("expected >= 2 AOP advice markers pointing to UserService.createUser, got %d (%+v)", adviceCount, aspectMarkers)
-	}
-}
-
-func TestSpringEndpointsInheritedFromInterfacesAndBaseControllers(t *testing.T) {
-	dir := t.TempDir()
-	writeFile := func(rel, body string) {
-		t.Helper()
-		full := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeFile("src/main/java/com/example/OrderApi.java", `package com.example;
-import org.springframework.web.bind.annotation.*;
-@RequestMapping("/api/v1/orders")
-public interface OrderApi {
-    @GetMapping("/{id}")
-    String getOrder(String id);
-}
-`)
-	writeFile("src/main/java/com/example/OrderController.java", `package com.example;
-import org.springframework.web.bind.annotation.RestController;
-@RestController
-public class OrderController implements OrderApi {
-    @Override
-    public String getOrder(String id) { return id; }
-}
-`)
-	writeFile("src/main/java/com/example/BaseHealthController.java", `package com.example;
-import org.springframework.web.bind.annotation.GetMapping;
-public abstract class BaseHealthController {
-    @GetMapping("/health")
-    public String health() { return "ok"; }
-}
-`)
-	writeFile("src/main/java/com/example/AdminHealthController.java", `package com.example;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
-@RestController
-@RequestMapping("/admin")
-public class AdminHealthController extends BaseHealthController {}
-`)
-
-	folder, err := OpenFolder(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	endpoints, err := DiscoverEndpoints(context.Background(), folder, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gotOrder, gotHealth bool
-	for _, ep := range endpoints {
-		if ep.Method == "GET" && ep.Path == "/api/v1/orders/{id}" && ep.Handler == "OrderController.getOrder" &&
-			ep.File == "src/main/java/com/example/OrderController.java" {
-			gotOrder = true
-		}
-		if ep.Method == "GET" && ep.Path == "/admin/health" && ep.Handler == "AdminHealthController.health" {
-			gotHealth = true
-		}
-	}
-	if !gotOrder || !gotHealth {
-		t.Fatalf("missing inherited Spring routes: gotOrder=%v gotHealth=%v endpoints=%+v", gotOrder, gotHealth, endpoints)
 	}
 }
 

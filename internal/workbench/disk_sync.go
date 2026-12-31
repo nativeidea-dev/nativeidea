@@ -21,7 +21,7 @@ const (
 // watchWindowActivation triggers syncProject only on real OS window
 // inactive->active transitions (when syncOnFocus is enabled). Reading
 // w.project untracked is an intentional trade-off: in-app project tab switches
-// keep the window active and must not invalidate EndpointIndex/Git/TODO/tree
+// keep the window active and must not invalidate Git/TODO/tree
 // caches on every switch. External disk changes made while away are picked up
 // on OS window reactivation, explicit Reload All from Disk, or the per-project
 // background watchers.
@@ -43,7 +43,7 @@ func (w *workbench) watchWindowActivation() {
 		}
 		// Read the active project untracked so switching between already-open
 		// project tabs inside an active window never triggers a full-project
-		// disk/git/endpoints/TODO resync storm.
+		// disk/git/TODO resync storm.
 		if tree := w.project.GetUntracked(); tree != nil {
 			w.cx.AfterFunc(200*time.Millisecond, func() { w.syncProject(tree) })
 		}
@@ -66,7 +66,6 @@ func (w *workbench) syncProject(tree *projectTree) {
 	tree.syncing = true
 	tree.git.refresh.Update(func(n uint64) uint64 { return n + 1 })
 	tree.todo.invalidate()
-	tree.endpoints.invalidate()
 	if tree.javaHierarchy != nil {
 		tree.javaHierarchy.Invalidate()
 	}

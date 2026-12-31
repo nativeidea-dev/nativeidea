@@ -40,7 +40,6 @@ func TestHTTPProxySettingsCheckDraftAndRouteRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	writeSearchFixture(t, root, "requests.http", "GET http://nativeidea-fixture.test/http\n")
 	writeSearchFixture(t, root, "query.graphql", "query Fixture { message }\n")
 	writeSearchFixture(t, root, "graphql.config.yml", "extensions:\n  endpoints:\n    fixture: http://nativeidea-fixture.test/graphql\n")
 	app := startLocalProject(t, root)
@@ -79,10 +78,6 @@ func TestHTTPProxySettingsCheckDraftAndRouteRequests(t *testing.T) {
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
 	app.Resize(960, 640)
-	app.DoublePress("id:folder-entries >> text:requests.http")
-	app.WaitFor("id:http-toolbar", uiWait)
-	app.Key("mod+enter")
-	app.WaitFor("id:http-result >> text:response from proxy", uiWait)
 	app.DoublePress("id:folder-entries >> text:query.graphql")
 	app.WaitFor("id:graphql-toolbar", uiWait)
 	const execute = "id:graphql.runQuery"

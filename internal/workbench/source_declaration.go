@@ -1,8 +1,6 @@
 package workbench
 
 import (
-	"path/filepath"
-
 	"github.com/nsgo-dev/nsgo/base/editor"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -33,34 +31,14 @@ func (w *workbench) goEditorDeclaration(tab *buffer, location editor.DefinitionR
 		hoverSeq = tab.definitionLinkSeq
 	}
 	path, text := tab.path.Get(), tab.text
-	folder, relative := tab.disk.Folder(), tab.disk.Path
-	var drafts map[string]string
-	var schema *workspace.GraphQLSchema
-	if isHTTPRequestFile(path) {
-		drafts = w.draftOverlays()
-	} else {
-		schema = tree.graphql.schema(path)
-	}
+	schema := tree.graphql.schema(path)
 	go func() {
 		at := workspace.Position(location.Position)
-		var origin workspace.SourceLocation
+		from, target := schema.Definition(path, text, at)
+		origin := from
 		var matches []workspace.SourceLocation
-		if isHTTPRequestFile(path) {
-			origin, matches = folder.HTTPDefinitions(tree.ctx, relative, text, at, drafts)
-			if folder.Path != tree.root.Path {
-				for i := range matches {
-					matches[i].Path = filepath.Join(folder.Path, matches[i].Path)
-				}
-				if len(matches) == 0 {
-					origin, matches = tree.root.HTTPDefinitions(tree.ctx, relative, text, at, drafts)
-				}
-			}
-		} else {
-			from, target := schema.Definition(path, text, at)
-			origin = from
-			if target.Path != "" {
-				matches = []workspace.SourceLocation{target}
-			}
+		if target.Path != "" {
+			matches = []workspace.SourceLocation{target}
 		}
 		w.cx.Post(func() {
 			if w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path ||

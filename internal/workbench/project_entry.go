@@ -185,13 +185,6 @@ func (w *workbench) submitProjectEntry(d *projectEntryDialog) {
 		fileAndCodeTemplatesIncludes = fileandcodetemplates.MergeIncludes(preferences)
 		fileAndCodeTemplatesCode = fileandcodetemplates.MergeCodeTemplates(preferences)
 	}
-	template := ""
-	if d.action == httpNewProjectID {
-		if !isHTTPRequestFile(name) {
-			name += ".http"
-		}
-		template = httpRequestTemplate(locales.For(w.cx))
-	}
 	encodingPreferences := w.effectiveFileEncodingPreferences(tree.root.Path)
 	encodingOptions := w.fileEncodingOptions(tree.root.Path, "")
 	encodingName := encodingOptions.Fallback
@@ -205,8 +198,6 @@ func (w *workbench) submitProjectEntry(d *projectEntryDialog) {
 			switch d.action {
 			case renameEntryID:
 				path, err = folder.RenameEntry(entry, name)
-			case httpNewProjectID:
-				path, err = folder.CreateTextFile(entry, name, template, 0644)
 			case newFileID:
 				body := fileAndCodeTemplatesBody(selectedFileAndCodeTemplate, selectedFileAndCodeTemplateKind, selectedFileAndCodeTemplatePlan, tree.root.Path, fileAndCodeTemplatesValues,
 					fileAndCodeTemplatesIncludes, fileAndCodeTemplatesCode)
@@ -260,7 +251,7 @@ func (w *workbench) submitProjectEntry(d *projectEntryDialog) {
 				tree.invalidateJavaFileCache()
 			} else if d.action == renameEntryID {
 				tree.invalidateJavaFileCache(d.path, path)
-			} else if d.action == newFileID || d.action == httpNewProjectID {
+			} else if d.action == newFileID {
 				tree.invalidateJavaFileCache(path)
 			}
 			tree.todo.invalidate()
@@ -269,18 +260,14 @@ func (w *workbench) submitProjectEntry(d *projectEntryDialog) {
 			if d.action == newDirectoryID || d.directory && d.action == renameEntryID {
 				tree.revealDirectory(path)
 			} else {
-				if d.action == newFileID || d.action == httpNewProjectID {
-					if d.action == newFileID {
-						caretOffset := fileCaret
-						w.openEditor(tree.root, path, editorOpening{onReady: func(tab *buffer) {
-							if caretOffset >= 0 {
-								position := baseeditor.Position(workspace.IndexText(tab.text).Position(caretOffset))
-								w.jumpTo(tab, position, false)
-							}
-						}})
-					} else {
-						w.openFile(tree.root, path, false)
-					}
+				if d.action == newFileID {
+					caretOffset := fileCaret
+					w.openEditor(tree.root, path, editorOpening{onReady: func(tab *buffer) {
+						if caretOffset >= 0 {
+							position := baseeditor.Position(workspace.IndexText(tab.text).Position(caretOffset))
+							w.jumpTo(tab, position, false)
+						}
+					}})
 					w.confirmGitEntryChange(tree, path, true)
 				} else {
 					tree.selected.Set(path)
@@ -680,7 +667,6 @@ func (w *workbench) projectEntryMenu(tr locales.Messages, tree *projectTree, pat
 	if path == scratchRootID || scratchFilePath(tree.scratchDir, path) {
 		items := []desktop.MenuItem{
 			withIcon(w.menuAction(tr, newScratchID), icons.NewFile),
-			w.menuAction(tr, httpNewID),
 		}
 		if file {
 			items = append(items, desktop.MenuItem{Separator: true},
@@ -695,8 +681,6 @@ func (w *workbench) projectEntryMenu(tr locales.Messages, tree *projectTree, pat
 		Items: []desktop.MenuItem{
 			withIcon(w.menuAction(tr, newFileID), icons.NewFile),
 			withIcon(w.menuAction(tr, newDirectoryID), icons.Folder),
-			{Separator: true},
-			w.menuAction(tr, httpNewProjectID),
 		},
 	}
 	absPath := absoluteDocumentPath(tree, path)

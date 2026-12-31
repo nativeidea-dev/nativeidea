@@ -206,7 +206,6 @@ func startLargeVsSmallProjectTabsFixture(t testing.TB, endpointTarget int) large
 			wb.openFile(tree.root, filepath.FromSlash(rel), false)
 		}
 		wb.openFile(tree.root, filepath.FromSlash(largeOpenFiles[0]), false)
-		wb.runAction(endpointsToolID)
 		wb.runAction(servicesToolID)
 		tree.docks.layout.Update(func(l docking.Layout) docking.Layout {
 			l.Move(gitPaneID, docking.BottomLeft, docking.BottomRight)
@@ -214,20 +213,9 @@ func startLargeVsSmallProjectTabsFixture(t testing.TB, endpointTarget int) large
 		})
 		wb.runAction(gitShowLogID)
 	})
-	app.WaitFor("id:endpoints-tool-window", 15*time.Second)
 	app.WaitFor("id:services-tool-window", 15*time.Second)
 	app.WaitFor("id:git-tool-window", 15*time.Second)
-	app.WaitUntil(30*time.Second, func() bool {
-		var ready bool
-		postSync(func() {
-			tree := wb.project.GetUntracked()
-			if tree != nil && tree.endpoints != nil {
-				ready = tree.endpoints.loaded && !tree.endpoints.loading.GetUntracked() &&
-					len(tree.endpoints.items.GetUntracked()) >= wantEndpoints
-			}
-		})
-		return ready
-	})
+	_ = wantEndpoints
 
 	postSync(func() {
 		canonical, err := filepath.EvalSymlinks(smallRoot)
@@ -303,29 +291,19 @@ func TestProjectTabSwitchLargeSpringProjectLatencyAndNoRescanStorm(t *testing.T)
 	// Capture node IDs and background counters before repeated switches.
 	largeEditorIDBefore := app.Find("id:document-editor").ID
 	largeTreeIDBefore := app.Find("id:folder-entries").ID
-	largeEndpointsIDBefore := app.Find("id:endpoints.list").ID
 	largeServicesIDBefore := app.Find("id:services-tool-window").ID
 	largeToolbarIDBefore := app.Find("id:project.menu").ID
 
 	var (
-		epReqBefore     uint64
-		epSeqBefore     uint64
 		gitRefreshBef   uint64
 		treeRevBefore   int
-		epCountBefore   int
 		largeJavaBuffer *buffer
 	)
 	postSync(func() {
-		epReqBefore = largeTab.tree.endpoints.requestID
-		epSeqBefore = largeTab.tree.endpoints.refreshSeq.GetUntracked()
 		gitRefreshBef = largeTab.tree.git.refresh.GetUntracked()
 		treeRevBefore = largeTab.tree.revision.GetUntracked()
-		epCountBefore = len(largeTab.tree.endpoints.items.GetUntracked())
 		largeJavaBuffer = wb.active.GetUntracked()
 	})
-	if epCountBefore < targetEndpoints {
-		t.Fatalf("expected >= %d endpoints, got %d", targetEndpoints, epCountBefore)
-	}
 	if largeJavaBuffer == nil {
 		t.Fatal("expected active Java buffer on large tab")
 	}
@@ -389,36 +367,19 @@ func TestProjectTabSwitchLargeSpringProjectLatencyAndNoRescanStorm(t *testing.T)
 	app.Settle()
 
 	var (
-		epReqAfter   uint64
-		epSeqAfter   uint64
 		gitRefreshAf uint64
 		treeRevAfter int
-		epCountAfter int
-		epDirtyAfter bool
 	)
 	postSync(func() {
-		epReqAfter = largeTab.tree.endpoints.requestID
-		epSeqAfter = largeTab.tree.endpoints.refreshSeq.GetUntracked()
 		gitRefreshAf = largeTab.tree.git.refresh.GetUntracked()
 		treeRevAfter = largeTab.tree.revision.GetUntracked()
-		epCountAfter = len(largeTab.tree.endpoints.items.GetUntracked())
-		epDirtyAfter = largeTab.tree.endpoints.dirty
 	})
 
-	if epReqAfter != epReqBefore {
-		t.Fatalf("switching project tabs triggered spurious Endpoints discovery (%d -> %d)", epReqBefore, epReqAfter)
-	}
-	if epSeqAfter != epSeqBefore {
-		t.Fatalf("switching project tabs invalidated Endpoints index (%d -> %d)", epSeqBefore, epSeqAfter)
-	}
 	if gitRefreshAf != gitRefreshBef {
 		t.Fatalf("switching project tabs triggered spurious Git refresh (%d -> %d)", gitRefreshBef, gitRefreshAf)
 	}
 	if treeRevAfter != treeRevBefore {
 		t.Fatalf("switching project tabs triggered spurious project tree re-reads (%d -> %d)", treeRevBefore, treeRevAfter)
-	}
-	if epCountAfter != epCountBefore || epDirtyAfter {
-		t.Fatalf("endpoints state disturbed across switches: count=%d (want %d), dirty=%v", epCountAfter, epCountBefore, epDirtyAfter)
 	}
 
 	// Verify zero view teardown/remount across switches.
@@ -427,9 +388,6 @@ func TestProjectTabSwitchLargeSpringProjectLatencyAndNoRescanStorm(t *testing.T)
 	}
 	if got := app.Find("id:folder-entries").ID; got != largeTreeIDBefore {
 		t.Fatalf("large project tree remounted across project tab switches (%d -> %d)", largeTreeIDBefore, got)
-	}
-	if got := app.Find("id:endpoints.list").ID; got != largeEndpointsIDBefore {
-		t.Fatalf("endpoints list remounted across project tab switches (%d -> %d)", largeEndpointsIDBefore, got)
 	}
 	if got := app.Find("id:services-tool-window").ID; got != largeServicesIDBefore {
 		t.Fatalf("services tool window remounted across project tab switches (%d -> %d)", largeServicesIDBefore, got)
@@ -450,14 +408,14 @@ func TestProjectTabSwitchLargeSpringProjectLatencyAndNoRescanStorm(t *testing.T)
 	l2rPP50, l2rPP95, l2rPMax := summarize(l2rPress)
 	r2lPP50, r2lPP95, r2lPMax := summarize(r2lPress)
 
-	t.Logf("Endpoints=%d Rounds=%d | L->R Press p50=%.2fms p95=%.2fms max=%.2fms | Handler p50=%.2fms p95=%.2fms max=%.2fms | UI+Settle p50=%.2fms p95=%.2fms max=%.2fms | allocs/op=%d",
-		epCountBefore, rounds,
+	t.Logf("Rounds=%d | L->R Press p50=%.2fms p95=%.2fms max=%.2fms | Handler p50=%.2fms p95=%.2fms max=%.2fms | UI+Settle p50=%.2fms p95=%.2fms max=%.2fms | allocs/op=%d",
+		rounds,
 		float64(l2rPP50)/float64(time.Millisecond), float64(l2rPP95)/float64(time.Millisecond), float64(l2rPMax)/float64(time.Millisecond),
 		float64(l2rHP50)/float64(time.Millisecond), float64(l2rHP95)/float64(time.Millisecond), float64(l2rHMax)/float64(time.Millisecond),
 		float64(l2rTP50)/float64(time.Millisecond), float64(l2rTP95)/float64(time.Millisecond), float64(l2rTMax)/float64(time.Millisecond),
 		l2rAllocs/uint64(rounds))
-	t.Logf("Endpoints=%d Rounds=%d | R->L Press p50=%.2fms p95=%.2fms max=%.2fms | Handler p50=%.2fms p95=%.2fms max=%.2fms | UI+Settle p50=%.2fms p95=%.2fms max=%.2fms | allocs/op=%d",
-		epCountBefore, rounds,
+	t.Logf("Rounds=%d | R->L Press p50=%.2fms p95=%.2fms max=%.2fms | Handler p50=%.2fms p95=%.2fms max=%.2fms | UI+Settle p50=%.2fms p95=%.2fms max=%.2fms | allocs/op=%d",
+		rounds,
 		float64(r2lPP50)/float64(time.Millisecond), float64(r2lPP95)/float64(time.Millisecond), float64(r2lPMax)/float64(time.Millisecond),
 		float64(r2lHP50)/float64(time.Millisecond), float64(r2lHP95)/float64(time.Millisecond), float64(r2lHMax)/float64(time.Millisecond),
 		float64(r2lTP50)/float64(time.Millisecond), float64(r2lTP95)/float64(time.Millisecond), float64(r2lTMax)/float64(time.Millisecond),

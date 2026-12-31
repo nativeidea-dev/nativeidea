@@ -2,15 +2,12 @@ package workbench
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -268,90 +265,6 @@ func TestServicesBatch3DockerComposeHierarchyTabsMaskingAndStatsLifecycle(t *tes
 	app.WaitFor("id:services.docker.volumes.panel >> text:shop_pgdata >> nth=0", uiWait)
 	app.Press("id:services.tree.row.docker-section:networks")
 	app.WaitFor("id:services.docker.networks.panel >> text:shop_default", uiWait)
-}
-
-func TestServicesBatch3HTTPRequestsTreeDetailAndDashboard(t *testing.T) {
-	root := t.TempDir()
-	writeSearchFixture(t, root, "api.http", "### Health Ping\nGET http://example.invalid/ping\n")
-
-	var serverHits atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := serverHits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"hit":` + strconv.FormatInt(n, 10) + `}`))
-	}))
-	defer srv.Close()
-
-	var w *workbench
-	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
-
-	var firstID string
-	app.Post(func() {
-		tree := w.project.Get()
-		req := workspace.HTTPRequest{Method: "GET", URL: srv.URL + "/ping"}
-		resp := workspace.HTTPResponse{
-			StatusCode: 200,
-			Status:     "200 OK",
-			Protocol:   "HTTP/1.1",
-			Body:       `{"ok":true,"hit":0}`,
-			Size:       19,
-		}
-		ex := workspace.NewHTTPExchange("api.http", "Health Ping", 1, req, resp, nil)
-		firstID = ex.Entry.ID
-		_ = tree.http.store.Append(ex)
-		tree.http.add(&httpExchange{HTTPExchange: ex, formatted: resp.FormattedBody()})
-		w.runAction(servicesToolID)
-	})
-
-	// 1. Services tree shows HTTP Requests group + child node with status code & method.
-	app.WaitFor("id:services.tree.row.group:http", uiWait)
-	app.WaitFor("id:services.tree.row.http:"+firstID+" >> text:200", uiWait)
-	app.WaitFor("id:services.tree.row.http:"+firstID+" >> text:GET", uiWait)
-
-	// 2. Selecting group:http shows HTTP Requests History Dashboard.
-	app.Post(func() {
-		w.selectServiceNode(w.project.Get(), servicesGroupHTTP)
-	})
-	app.WaitFor("id:services.http.dashboard.panel", uiWait)
-	app.WaitFor("id:services.http.dashboard.header >> text:1 requests", uiWait)
-	app.WaitFor("id:request-history", uiWait)
-
-	// 3. Selecting child node shows dedicated detail view + toolbar + httpExchangeView.
-	app.Post(func() {
-		tree := w.project.Get()
-		// Collapse Docker so HTTP child row is scrolled inside the tree viewport for direct press.
-		tree.services.expandedGroups.Set([]string{servicesGroupSpring, servicesGroupHTTP})
-	})
-	app.WaitFor("id:services.tree.row.http:"+firstID, uiWait)
-	app.Press("id:services.tree.row.http:" + firstID)
-	app.WaitFor("id:services.http.detail.panel", uiWait)
-	app.WaitFor("id:services.http.toolbar", uiWait)
-	app.WaitFor("id:http-result >> text:\"hit\": 0", uiWait)
-
-	// Rerun executes request through sender and displays fresh response.
-	app.Press("id:services.http.rerun")
-	app.WaitUntil(uiWait, func() bool { return serverHits.Load() == 1 })
-	app.WaitFor("id:http-result >> text:\"hit\": 1", uiWait)
-
-	// Copy as cURL writes curl command when trusted.
-	app.Press("id:services.http.copy-curl")
-	app.WaitUntil(uiWait, func() bool {
-		return strings.Contains(app.Clipboard, "curl") && strings.Contains(app.Clipboard, "/ping")
-	})
-
-	// Restricted Mode blocks both Rerun and Copy as cURL.
-	app.Post(func() {
-		tree := w.project.Get()
-		tree.root.SetRestricted(true)
-		tree.tools = nil
-		tree.trusted.Set(false)
-	})
-	app.WaitFor("id:project-trust.banner", uiWait)
-	app.Press("id:services.http.rerun")
-	app.WaitFor("id:services.http.error", uiWait)
-	if serverHits.Load() != 1 {
-		t.Fatalf("Restricted Mode must block HTTP Rerun, got %d hits", serverHits.Load())
-	}
 }
 
 func TestServicesBatch3PersistentTomcatAndExecutionConsole(t *testing.T) {

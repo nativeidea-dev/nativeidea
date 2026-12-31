@@ -20,6 +20,10 @@ import (
 
 const httpProxyPasswordAccount = "http-proxy-password"
 
+type requestRun struct {
+	cancel context.CancelFunc
+}
+
 // httpProxyRuntime keeps a thread-safe snapshot of the persisted HTTP proxy
 // configuration plus its lazily-loaded keychain password so background HTTP
 // transports (toolchain downloads, plugins marketplace, updates, GitHub API)

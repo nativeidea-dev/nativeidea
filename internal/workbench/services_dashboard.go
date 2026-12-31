@@ -400,28 +400,14 @@ func (w *workbench) springBootDashboardView(cx *core.Scope, tree *projectTree) c
 			browserBtn := iconButton(cx, "services.spring.open-browser."+sb.ConfigID, func() string { return locales.ServicesOpenInBrowser(cx) }, icons.ExternalLink, 20, func() {
 				w.cx.OpenURL(sb.BaseURL, nil)
 			})
-			httpBtn := iconButton(cx, "services.spring.open-http."+sb.ConfigID, func() string { return locales.EndpointsOpenInHTTPClient(cx) }, icons.HTTPClient, 20, func() {
-				w.openEndpointInHTTPClient(tree, workspace.Endpoint{
-					Method:    "GET",
-					Path:      "/",
-					BaseURL:   sb.BaseURL,
-					Framework: "Spring",
-					Handler:   sb.Name,
-				})
-			})
 			if !active {
 				browserBtn.StyleFunc = func() core.Style {
 					st := hoverStyle(cx)
 					st.Opacity = core.Alpha(.62)
 					return st
 				}
-				httpBtn.StyleFunc = func() core.Style {
-					st := hoverStyle(cx)
-					st.Opacity = core.Alpha(.62)
-					return st
-				}
 			}
-			rowChildren = append(rowChildren, browserBtn, httpBtn)
+			rowChildren = append(rowChildren, browserBtn)
 		}
 
 		rows = append(rows, core.View{

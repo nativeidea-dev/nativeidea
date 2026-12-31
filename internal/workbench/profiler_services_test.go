@@ -15,66 +15,6 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
-func TestEndpointsToolWindowFilterJumpAndOpenInHTTPClient(t *testing.T) {
-	root := t.TempDir()
-	writeSearchFixture(t, root, "src/main/java/Api.java", `import org.springframework.web.bind.annotation.*;
-@RequestMapping("/v1")
-public interface Api {
-    @GetMapping("/orders")
-    String listOrders();
-}
-`)
-	writeSearchFixture(t, root, "src/main/java/OrderController.java", `import org.springframework.web.bind.annotation.*;
-@RestController
-@RequestMapping("/api")
-public class OrderController implements Api {
-    @Override
-    public String listOrders() {
-        return "orders";
-    }
-    @PostMapping("/orders")
-    public String createOrder() {
-        return "created";
-    }
-}
-`)
-	writeSearchFixture(t, root, "main.go", `package main
-import "net/http"
-func main() {
-    http.HandleFunc("DELETE /sessions", clearSessions)
-}
-`)
-
-	var w *workbench
-	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
-
-	app.Post(func() { w.runAction(endpointsToolID) })
-	app.WaitFor("id:endpoints-tool-window", uiWait)
-	app.WaitFor(`id:endpoints.list >> text:"/api/v1/orders"`, uiWait)
-	app.WaitFor(`id:endpoints.list >> text:"/sessions"`, uiWait)
-
-	// Filter by query text
-	app.Type("id:endpoints.query", "orders")
-	app.WaitForGone(`id:endpoints.list >> text:"/sessions"`, uiWait)
-	app.WaitFor(`id:endpoints.list >> text:"/api/v1/orders"`, uiWait)
-
-	// Filter by method
-	app.Press("id:endpoints.method")
-	app.WaitFor("role:option POST", uiWait)
-	app.Press("role:option POST")
-	app.WaitForGone(`id:endpoints.list >> text:"/api/v1/orders"`, uiWait)
-	app.WaitFor(`id:endpoints.list >> text:"/api/orders"`, uiWait)
-
-	// Click endpoint to jump to source
-	app.Press(`id:endpoints.list >> text:"/api/orders"`)
-	app.WaitFor("id:document-editor >> text:createOrder", uiWait)
-
-	// Open in HTTP Client pre-populates a runnable .http scratch tab
-	app.Press("id:endpoints.open-http")
-	app.WaitFor("id:http-toolbar", uiWait)
-	app.WaitFor(`id:document-editor >> text:"POST http://localhost:8080/api/orders"`, uiWait)
-}
-
 func TestProfilerToolWindowOpenCPUProfileAndJumpToSource(t *testing.T) {
 	root := t.TempDir()
 	writeSearchFixture(t, root, "app/worker.js", "function bootstrap() {\n  return hotLoop();\n}\nfunction hotLoop() {\n  return 42;\n}\n")
@@ -202,9 +142,10 @@ esac
 	app.Press("id:services.tree.row.group:spring-boot")
 	app.WaitFor("id:services.spring.panel", uiWait)
 	app.WaitFor("id:services.spring.panel >> text:http://localhost:8089/billing", uiWait)
-	app.Press("id:services.spring.open-http.spring-default")
-	app.WaitFor("id:http-toolbar", uiWait)
-	app.WaitFor("id:document-editor >> text:http://localhost:8089/billing", uiWait)
+	app.WaitFor("id:services.spring.open-browser.spring-default", uiWait)
+	if app.Exists("id:services.spring.open-http.spring-default") {
+		t.Fatal("removed Open in HTTP Client button must not appear on Spring Boot dashboard")
+	}
 }
 
 func TestRemoteHostResourceIndicatorAndPopover(t *testing.T) {

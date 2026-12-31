@@ -38,16 +38,12 @@ func TestServicesTogglePreservesActiveSelection(t *testing.T) {
 	app.Press("id:services.tree.row.group:tomcat")
 	app.WaitFor("id:services.tomcat.panel", uiWait)
 
-	// Toggle Services closed, then open again via servicesToolID: must preserve Tomcat selection (not reset to HTTP).
+	// Toggle Services closed, then open again via servicesToolID: must preserve Tomcat selection.
 	app.Post(func() {
 		w.hideDock(w.project.Get(), servicesPaneID)
 		w.runAction(servicesToolID)
 	})
 	app.WaitFor("id:services.tomcat.panel", uiWait)
-
-	// Explicit Tools > HTTP Client action should still switch to HTTP Requests.
-	app.Post(func() { w.runAction(httpShowID) })
-	app.WaitFor("id:request-history", uiWait)
 }
 
 func TestServicesAddAndRemoveRunConfigType(t *testing.T) {
@@ -556,20 +552,18 @@ func TestServicesIdeaVisualParityCleanTreeToolbarAndEmptyState(t *testing.T) {
 	app.WaitFor("id:services-console >> text:Tomcat started on port 8091", uiWait)
 	app.WaitFor("id:services.detail.tab.console", uiWait)
 
-	// Add Service (+) can explicitly add Docker, Tomcat, HTTP Requests, and custom run config types.
+	// Add Service (+) can explicitly add Docker, Tomcat, and custom run config types.
 	app.Post(func() {
 		tree := w.project.Get()
 		tree.services.showGroup(servicesGroupDocker)
 		w.addTomcatConfigAndSelect(tree)
-		tree.services.showGroup(servicesGroupHTTP)
 	})
 	app.WaitFor("id:services.tree.row.group:docker", uiWait)
 	app.WaitFor("id:services.tree.row.group:tomcat", uiWait)
-	app.WaitFor("id:services.tree.row.group:http", uiWait)
 }
 
-func TestServicesPersistedHTTPHistoryAndComposeAutoDiscovery(t *testing.T) {
-	// P1-1 & P1-3: Persisted HTTP history and existing compose.yaml are discovered read-only on first open,
+func TestServicesComposeAutoDiscoveryRestrictedMode(t *testing.T) {
+	// Existing compose.yaml is discovered read-only on first open,
 	// even in Restricted Mode, with zero external docker CLI executions.
 	root := t.TempDir()
 	writeSearchFixture(t, root, "compose.yaml", "services:\n  api:\n    image: alpine:latest\n")
@@ -591,34 +585,17 @@ func TestServicesPersistedHTTPHistoryAndComposeAutoDiscovery(t *testing.T) {
 	app.Press("id:project-trust.preview")
 	app.WaitFor("id:project-trust.banner", uiWait)
 
-	var persistedID string
 	app.Post(func() {
 		tree := w.project.Get()
 		if fakeDocker != "" {
 			tree.services.dockerBin = fakeDocker
 		}
-		// Persist an HTTP exchange directly to disk while keeping in-memory tree.http.entries empty,
-		// simulating reopening a project that already has saved HTTP history.
-		ex := workspace.NewHTTPExchange(
-			"requests.http",
-			"Saved Health Check",
-			1,
-			workspace.HTTPRequest{Method: "GET", URL: "http://localhost:8080/health"},
-			workspace.HTTPResponse{StatusCode: 200, Status: "200 OK", Protocol: "HTTP/1.1", Body: `{"status":"UP"}`, Size: 15},
-			nil,
-		)
-		persistedID = ex.Entry.ID
-		if err := tree.http.store.Append(ex); err != nil {
-			t.Errorf("append persisted HTTP history: %v", err)
-		}
 		w.runAction(servicesToolID)
 	})
 
-	// Both Docker (via compose.yaml) and HTTP Requests (via persisted history) appear automatically.
+	// Docker (via compose.yaml) appears automatically.
 	app.WaitFor("id:services-tool-window", uiWait)
 	app.WaitFor("id:services.tree.row.group:docker", uiWait)
-	app.WaitFor("id:services.tree.row.group:http", uiWait)
-	app.WaitFor("id:services.tree.row.http:"+persistedID+" >> text:Saved Health Check", uiWait)
 
 	// Restricted Mode must NOT have executed docker ps automatically.
 	if fakeDocker != "" {
@@ -626,28 +603,6 @@ func TestServicesPersistedHTTPHistoryAndComposeAutoDiscovery(t *testing.T) {
 			t.Fatalf("Restricted Mode executed Docker CLI %d times during compose.yaml discovery, want 0", got)
 		}
 	}
-
-	// P1-1: Add Service (+) > HTTP Request refreshes persisted HTTP history on disk as well.
-	var secondID string
-	app.Post(func() {
-		tree := w.project.Get()
-		ex2 := workspace.NewHTTPExchange(
-			"requests.http",
-			"Added On Disk Check",
-			2,
-			workspace.HTTPRequest{Method: "POST", URL: "http://localhost:8080/ping"},
-			workspace.HTTPResponse{StatusCode: 201, Status: "201 Created", Protocol: "HTTP/1.1", Body: `{"ok":true}`, Size: 11},
-			nil,
-		)
-		secondID = ex2.Entry.ID
-		if err := tree.http.store.Append(ex2); err != nil {
-			t.Errorf("append second persisted HTTP history: %v", err)
-		}
-	})
-	app.Press("id:services.add")
-	app.WaitFor("id:workbench-menu >> text:HTTP Request", uiWait)
-	app.Press("id:workbench-menu >> text:HTTP Request")
-	app.WaitFor("id:services.tree.row.http:"+secondID+" >> text:Added On Disk Check", uiWait)
 
 	// P2-1: Unchecking all Docker types on a project with compose.yaml hides Docker and does not re-select group:docker.
 	app.Post(func() {
@@ -821,7 +776,7 @@ func TestServicesLocateNonSpringAndGroupRemovalSelectionCleanup(t *testing.T) {
 		t.Fatalf("Locate selected %q, want %q", located, servicesRunNodeID(goCfg.ID))
 	}
 
-	// 2. Stop Go service and simulate active HTTP request -> Locate selects HTTP Requests group.
+	// 2. Stop Go service.
 	stopGo()
 	app.WaitUntil(uiWait, func() bool {
 		var stopped bool
@@ -832,22 +787,6 @@ func TestServicesLocateNonSpringAndGroupRemovalSelectionCleanup(t *testing.T) {
 		app.Settle()
 		return stopped
 	})
-	app.Post(func() {
-		tree := w.project.Get()
-		tree.http.running.Set(&requestRun{cancel: func() {}})
-	})
-	app.Press("id:services.locate")
-	app.WaitFor("id:services.tree.row.group:http", uiWait)
-	app.Post(func() {
-		tree := w.project.Get()
-		located = tree.services.selectedNode.GetUntracked()
-		tree.http.running.Set(nil)
-		tree.services.hideExplicitGroup(servicesGroupHTTP)
-	})
-	app.Settle()
-	if located != servicesGroupHTTP {
-		t.Fatalf("Locate with active HTTP selected %q, want %q", located, servicesGroupHTTP)
-	}
 
 	// 3. P2-1: Unchecking only one Docker type (docker-compose) while docker-image/docker-dockerfile stay managed keeps Docker group;
 	// unchecking ALL Docker types hides Docker group and clears stale selection.
@@ -1170,12 +1109,12 @@ func TestServicesNewTabDashboardFallbackNonSpringProject(t *testing.T) {
 		w.toggleServicesConfigType(tree, "go")
 		w.upsertProjectRunConfig(tree, goCfg)
 		tree.services.expandGroup("group:go")
-		tree.services.showGroup(servicesGroupHTTP)
+		tree.services.showGroup(servicesGroupDocker)
 		w.runAction(servicesToolID)
 	})
 	app.WaitFor("id:services.tree.row.group:go", uiWait)
 	app.WaitFor("id:services.tree.row.run:go-worker-dash", uiWait)
-	app.WaitFor("id:services.tree.row.group:http", uiWait)
+	app.WaitFor("id:services.tree.row.group:docker", uiWait)
 
 	// (a) Selecting a child row -> New Tab -> Dashboard navigates to its parent group:go.
 	app.Post(func() {
@@ -1195,11 +1134,11 @@ func TestServicesNewTabDashboardFallbackNonSpringProject(t *testing.T) {
 		return dashA.Load()
 	})
 
-	// (b) Already on non-first group (group:http) with showDashboard=false -> New Tab -> Dashboard keeps group:http selected.
+	// (b) Already on non-first group (group:docker) with showDashboard=false -> New Tab -> Dashboard keeps group:docker selected.
 	app.Post(func() {
 		tree := w.project.Get()
 		tree.services.showDashboard.Set(false)
-		w.selectServiceNode(tree, servicesGroupHTTP)
+		w.selectServiceNode(tree, servicesGroupDocker)
 	})
 	app.Press("id:services.new-tab")
 	app.WaitFor("id:workbench-menu >> text:Dashboard", uiWait)
@@ -1208,7 +1147,7 @@ func TestServicesNewTabDashboardFallbackNonSpringProject(t *testing.T) {
 	app.WaitUntil(uiWait, func() bool {
 		app.Post(func() {
 			svc := w.project.Get().services
-			dashB.Store(svc.showDashboard.GetUntracked() && svc.selectedNode.GetUntracked() == servicesGroupHTTP)
+			dashB.Store(svc.showDashboard.GetUntracked() && svc.selectedNode.GetUntracked() == servicesGroupDocker)
 		})
 		return dashB.Load()
 	})

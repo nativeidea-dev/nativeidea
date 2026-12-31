@@ -475,7 +475,7 @@ func main() {
 			}
 		})
 
-		// 6. Services + Endpoints tool windows
+		// 6. Services tool window
 		app.Post(func() {
 			tree := w.project.Get()
 			tree.services.showGroup(servicesGroupSpring)
@@ -486,15 +486,9 @@ func main() {
 		win.Press("id:services.tree.row.group:spring-boot")
 		win.WaitFor("id:services.spring.panel", uiWait)
 		snap(mainWinTitle(), "toolwindow-services.png")
-
-		app.Post(func() { w.runAction(endpointsToolID) })
-		win.WaitFor("id:endpoints-tool-window", uiWait)
-		win.WaitFor(`id:endpoints.list >> text:"/api/v1/health"`, uiWait)
-		snap(mainWinTitle(), "toolwindow-services-endpoints.png")
 		app.Post(func() {
 			if tree := w.project.Get(); tree != nil {
 				w.hideDock(tree, servicesPaneID)
-				w.hideDock(tree, endpointsPaneID)
 			}
 		})
 
