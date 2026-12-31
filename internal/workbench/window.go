@@ -679,6 +679,7 @@ func (w *workbench) routeSystemPaths(dirs, files []string) {
 
 // Run opens the NativeIDEA application and its first window.
 func Run() {
+	configureDesktopRuntimeMemory()
 	workspace.WarmLoginShellEnv()
 	_ = updater.Configure(updater.Config{
 		Channels: map[string][]string{
@@ -695,7 +696,10 @@ func Run() {
 		opts = append(opts, nsgo.PerformanceMonitor())
 	}
 	nsgo.Run(func(app *core.Scope) {
-		app.OnMemoryPressure(func(core.MemoryPressure) { trimGlobalCaches() })
+		app.OnMemoryPressure(func(level core.MemoryPressure) {
+			trimGlobalCaches()
+			scheduleOSMemoryRelease(level == core.MemoryPressureCritical)
+		})
 		launch := newDesktopLaunchCoordinator(app)
 		launch.wire()
 		launch.applySavedWindowBounds()

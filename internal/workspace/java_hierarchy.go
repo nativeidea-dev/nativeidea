@@ -135,7 +135,17 @@ func utf16RuneWidth(r rune) int {
 // lexJavaTokens tokenizes Java source while skipping comments, string literals,
 // text blocks, and char literals and preserving exact 0-based line and UTF-16 column.
 func lexJavaTokens(src string) []javaTok {
-	tokens := make([]javaTok, 0, len(src)/8+16)
+	return lexJavaTokensInto(src, nil)
+}
+
+func lexJavaTokensInto(src string, dst []javaTok) []javaTok {
+	need := len(src)/8 + 16
+	var tokens []javaTok
+	if cap(dst) >= need {
+		tokens = dst[:0]
+	} else {
+		tokens = make([]javaTok, 0, need)
+	}
 	line := 0
 	col := 0
 	n := len(src)
@@ -664,17 +674,86 @@ var javaNonMethodKeywords = map[string]bool{
 	"interface": true, "enum": true,
 }
 
+func pruneUnusedHierarchyImports(pf *JavaParsedFile) {
+	if pf == nil || (len(pf.Imports) == 0 && len(pf.Wildcards) == 0) {
+		return
+	}
+	hasSuper := false
+	for i := range pf.Types {
+		if len(pf.Types[i].Extends) > 0 || len(pf.Types[i].Implements) > 0 {
+			hasSuper = true
+			break
+		}
+	}
+	if !hasSuper {
+		pf.Imports = nil
+		pf.Wildcards = nil
+		return
+	}
+	if len(pf.Imports) == 0 {
+		return
+	}
+	var kept map[string]string
+	keepRef := func(ref string) {
+		if fqn, ok := pf.Imports[ref]; ok {
+			if kept == nil {
+				kept = make(map[string]string, 2)
+			}
+			kept[ref] = fqn
+		}
+		if dot := strings.IndexByte(ref, '.'); dot > 0 {
+			head := ref[:dot]
+			if fqn, ok := pf.Imports[head]; ok {
+				if kept == nil {
+					kept = make(map[string]string, 2)
+				}
+				kept[head] = fqn
+			}
+		}
+	}
+	for i := range pf.Types {
+		for _, ref := range pf.Types[i].Extends {
+			keepRef(ref)
+		}
+		for _, ref := range pf.Types[i].Implements {
+			keepRef(ref)
+		}
+	}
+	pf.Imports = kept
+}
+
 // ParseJavaHierarchyFile parses package, imports, type declarations, and member methods from Java source.
 func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
+	pf, _ := parseJavaHierarchyFileWithScratch(relPath, src, nil, newStringInterner(32))
+	return pf
+}
+
+func canonicalJavaTypeKind(tok string) JavaTypeKind {
+	switch tok {
+	case "interface":
+		return JavaTypeInterface
+	case "class":
+		return JavaTypeClass
+	case "enum":
+		return JavaTypeEnum
+	case "record":
+		return JavaTypeRecord
+	default:
+		return JavaTypeKind(strings.Clone(tok))
+	}
+}
+
+func parseJavaHierarchyFileWithScratch(relPath, src string, tokBuf []javaTok, intern *stringInterner) (JavaParsedFile, []javaTok) {
+	fileRel := strings.Clone(filepath.ToSlash(filepath.Clean(relPath)))
 	out := JavaParsedFile{
-		File:    filepath.ToSlash(filepath.Clean(relPath)),
-		Imports: make(map[string]string),
+		File: fileRel,
 	}
 	if !strings.Contains(src, "class") && !strings.Contains(src, "interface") &&
 		!strings.Contains(src, "enum") && !strings.Contains(src, "record") {
-		return out
+		return out, tokBuf
 	}
-	toks := lexJavaTokens(src)
+	toks := lexJavaTokensInto(src, tokBuf)
+	tokBuf = toks
 	n := len(toks)
 
 	type openType struct {
@@ -719,7 +798,7 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 				}
 				i++
 			}
-			out.Package = sb.String()
+			out.Package = intern.intern(sb.String())
 			if i < n && toks[i].text == ";" {
 				i++
 			}
@@ -746,11 +825,14 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 				i++
 			}
 			if !isStatic {
-				imp := sb.String()
+				imp := intern.intern(sb.String())
 				if prefix, ok := strings.CutSuffix(imp, ".*"); ok {
-					out.Wildcards = append(out.Wildcards, prefix)
+					out.Wildcards = append(out.Wildcards, intern.intern(prefix))
 				} else if idx := strings.LastIndexByte(imp, '.'); idx >= 0 && idx+1 < len(imp) {
-					out.Imports[imp[idx+1:]] = imp
+					if out.Imports == nil {
+						out.Imports = make(map[string]string)
+					}
+					out.Imports[intern.intern(imp[idx+1:])] = imp
 				}
 			}
 			resetMods()
@@ -839,9 +921,10 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 			(t.text == "interface" || t.text == "class" || t.text == "enum" ||
 				(t.text == "record" && i+2 < n && (toks[i+2].text == "(" || toks[i+2].text == "<")))
 		if isTypeDecl {
-			kind := JavaTypeKind(t.text)
+			kind := canonicalJavaTypeKind(t.text)
 			if i+1 < n && toks[i+1].kind == jTokIdent {
 				nameTok := toks[i+1]
+				typeName := intern.intern(nameTok.text)
 				i += 2
 				var typeParams []string
 				if len(stack) > 0 {
@@ -850,7 +933,9 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 				if i < n && toks[i].text == "<" {
 					var ownParams []string
 					ownParams, i = parseJavaTypeParamNames(toks, i)
-					typeParams = append(typeParams, ownParams...)
+					for _, p := range ownParams {
+						typeParams = append(typeParams, intern.intern(p))
+					}
 				}
 				if kind == JavaTypeRecord && i < n && toks[i].text == "(" {
 					i = skipJavaBalanced(toks, i, "(", ")")
@@ -860,13 +945,17 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 					if toks[i].kind == jTokIdent && toks[i].text == "extends" {
 						var refs []string
 						refs, i = parseJavaTypeRefList(toks, i+1)
-						extRefs = append(extRefs, refs...)
+						for _, r := range refs {
+							extRefs = append(extRefs, intern.intern(r))
+						}
 						continue
 					}
 					if toks[i].kind == jTokIdent && toks[i].text == "implements" {
 						var refs []string
 						refs, i = parseJavaTypeRefList(toks, i+1)
-						impRefs = append(impRefs, refs...)
+						for _, r := range refs {
+							impRefs = append(impRefs, intern.intern(r))
+						}
 						continue
 					}
 					if toks[i].kind == jTokIdent && toks[i].text == "permits" {
@@ -875,15 +964,15 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 					}
 					i++
 				}
-				fqn := nameTok.text
+				fqn := typeName
 				if len(stack) > 0 {
-					fqn = out.Types[stack[len(stack)-1].idx].QualifiedName + "." + nameTok.text
+					fqn = out.Types[stack[len(stack)-1].idx].QualifiedName + "." + typeName
 				} else if out.Package != "" {
-					fqn = out.Package + "." + nameTok.text
+					fqn = out.Package + "." + typeName
 				}
 				parsed := JavaParsedType{
 					Kind:          kind,
-					Name:          nameTok.text,
+					Name:          typeName,
 					QualifiedName: fqn,
 					Package:       out.Package,
 					File:          out.File,
@@ -989,10 +1078,10 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 					if !javaNonMethodKeywords[nameTok.text] && nameTok.text != curType.Name && !modStatic && !modPrivate {
 						isAbs := modAbstract || (curType.Kind == JavaTypeInterface && !modDefault && !hasBody)
 						curType.Methods = append(curType.Methods, JavaParsedMethod{
-							Name:       nameTok.text,
+							Name:       intern.intern(nameTok.text),
 							ParamCount: len(paramTypes),
-							ParamTypes: paramTypes,
-							TypeParams: methTypeParams,
+							ParamTypes: intern.internSlice(paramTypes),
+							TypeParams: intern.internSlice(methTypeParams),
 							Line:       nameTok.line,
 							Column:     nameTok.col,
 							IsStatic:   modStatic,
@@ -1032,7 +1121,7 @@ func ParseJavaHierarchyFile(relPath, src string) JavaParsedFile {
 		resetMods()
 		i++
 	}
-	return out
+	return out, tokBuf
 }
 
 // BuildJavaHierarchyModel resolves type inheritance/implementation links across parsed Java files.
@@ -1420,6 +1509,33 @@ func NewJavaHierarchyIndex() *JavaHierarchyIndex {
 	}
 }
 
+// TrimCache drops the derived hierarchy graph so it can be rebuilt lazily from
+// the compact per-file summaries on next demand.
+func (idx *JavaHierarchyIndex) TrimCache() {
+	if idx == nil {
+		return
+	}
+	idx.mu.Lock()
+	idx.cachedModel = nil
+	idx.mu.Unlock()
+}
+
+// Reset discards all cached per-file parses and the derived hierarchy model.
+func (idx *JavaHierarchyIndex) Reset() {
+	if idx == nil {
+		return
+	}
+	idx.mu.Lock()
+	idx.invalGen++
+	idx.fullInvalGen = idx.invalGen
+	idx.dirty = true
+	idx.files = make(map[string]cachedJavaHierarchyEntry)
+	idx.dirtyPaths = make(map[string]uint64)
+	idx.cachedModel = nil
+	idx.rootPath = ""
+	idx.mu.Unlock()
+}
+
 // Invalidate marks the entire index or specific project-relative paths for refresh.
 func (idx *JavaHierarchyIndex) Invalidate(paths ...string) {
 	if idx == nil {
@@ -1632,10 +1748,12 @@ func (idx *JavaHierarchyIndex) ensureSynced(ctx context.Context, root *Folder) e
 				removed = append(removed, rel)
 				continue
 			}
+			parsed := ParseJavaHierarchyFile(rel, string(data))
+			pruneUnusedHierarchyImports(&parsed)
 			updated[rel] = cachedJavaHierarchyEntry{
 				modTime: info.ModTime().UnixNano(),
 				size:    info.Size(),
-				parsed:  ParseJavaHierarchyFile(rel, string(data)),
+				parsed:  parsed,
 			}
 		}
 		idx.mu.Lock()
@@ -1747,19 +1865,27 @@ func (idx *JavaHierarchyIndex) ensureSynced(ctx context.Context, root *Folder) e
 		for w := 0; w < workers; w++ {
 			go func() {
 				defer wg.Done()
+				var tokBuf []javaTok
+				readBuf := make([]byte, 0, 32<<10)
+				intern := newStringInterner(1024)
 				for i := range ch {
 					if ctx.Err() != nil {
 						return
 					}
 					c := toParse[i]
-					data, err := os.ReadFile(c.absPath)
-					if err != nil {
+					var data []byte
+					var ok bool
+					data, readBuf, ok = readBoundedFileInto(c.absPath, maxJavaDiscoveryFileBytes, readBuf)
+					if !ok {
 						continue
 					}
+					var parsed JavaParsedFile
+					parsed, tokBuf = parseJavaHierarchyFileWithScratch(c.rel, string(data), tokBuf, intern)
+					pruneUnusedHierarchyImports(&parsed)
 					results[i] = cachedJavaHierarchyEntry{
 						modTime: c.modTime,
 						size:    c.size,
-						parsed:  ParseJavaHierarchyFile(c.rel, string(data)),
+						parsed:  parsed,
 					}
 					valid[i] = true
 				}

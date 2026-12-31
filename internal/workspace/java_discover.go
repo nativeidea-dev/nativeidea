@@ -3,7 +3,6 @@ package workspace
 import (
 	"bytes"
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -188,20 +187,8 @@ func (f *Folder) DiscoverMavenReactorModules() []MavenModule {
 }
 
 func readBoundedJavaFile(path string, limit int64) ([]byte, bool) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, false
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
-		return nil, false
-	}
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, false
-	}
-	return data, true
+	data, _, ok := readBoundedFileInto(path, limit, nil)
+	return data, ok
 }
 
 // DiscoverJavaRunTargets scans a Maven or Gradle project (including all multi-module reactor
@@ -312,6 +299,7 @@ func (f *Folder) discoverJavaRunTargets(ctx context.Context, maxFiles int) []Jav
 	var targets []JavaRunTarget
 	seen := make(map[string]bool)
 	scannedFiles := 0
+	readBuf := make([]byte, 0, 32<<10)
 
 	// Round-robin shallow-first BFS across all modules so every module makes fair progress
 	// within the maxFiles budget.
@@ -359,7 +347,9 @@ func (f *Folder) discoverJavaRunTargets(ctx context.Context, maxFiles int) []Jav
 				scannedFiles++
 				budget--
 
-				data, ok := readBoundedJavaFile(p, maxJavaDiscoveryFileBytes)
+				var data []byte
+				var ok bool
+				data, readBuf, ok = readBoundedFileInto(p, maxJavaDiscoveryFileBytes, readBuf)
 				if !ok {
 					continue
 				}
@@ -375,7 +365,7 @@ func (f *Folder) discoverJavaRunTargets(ctx context.Context, maxFiles int) []Jav
 				if !hasMain && !isSpring {
 					continue
 				}
-				fqcn := javaClassNameFromSource(p, text)
+				fqcn := strings.Clone(javaClassNameFromSource(p, text))
 				simple := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
 				rel, relErr := filepath.Rel(f.Path, p)
 				if relErr != nil || !filepath.IsLocal(rel) {

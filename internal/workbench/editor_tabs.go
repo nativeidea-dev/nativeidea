@@ -141,7 +141,13 @@ func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) 
 	if doc.disk != nil {
 		w.configureViewerTab(tab)
 	}
-	tab.content = core.NewHolder(cx, func(cx *core.Scope) core.Node {
+	tab.content = w.newTabContentHolder(tab)
+	return tab
+}
+
+func (w *workbench) newTabContentHolder(tab *buffer) *core.Holder {
+	doc := tab.document
+	return core.NewHolder(w.cx, func(cx *core.Scope) core.Node {
 		return core.Dynamic(func(cx *core.Scope) core.Node {
 			doc.reload.Get()
 			return core.Func(func(cx *core.Scope) core.Node {
@@ -149,7 +155,6 @@ func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) 
 			})
 		})
 	})
-	return tab
 }
 
 func sameEditorPath(a, b string) bool {
@@ -596,6 +601,7 @@ func (w *workbench) setActiveTab(b *buffer) {
 			w.group.Get().active.Set(nil)
 		}
 	})
+	w.evictInactiveEditorHolders(maxMountedInactiveTabs)
 }
 
 func (w *workbench) focusActiveEditor() {
@@ -904,9 +910,15 @@ func (w *workbench) reconcileClosedTabs(closed []*buffer) {
 		tabs := w.documentTabs(b.document)
 		if !slices.Contains(tabs, b) && b != b.undoOwner {
 			b.content.Dispose()
+			b.ref = editor.Ref{}
+			b.scrollRef.Set(nil)
+			trimBufferCaches(b, true)
 		}
 		if len(tabs) == 0 && b.undoOwner != nil {
 			b.undoOwner.content.Dispose()
+			b.undoOwner.ref = editor.Ref{}
+			b.undoOwner.scrollRef.Set(nil)
+			trimBufferCaches(b.undoOwner, true)
 			b.undoOwner = nil
 			if tree := w.project.Get(); tree != nil && b.input != nil && b.input.terminal != nil && b.input.terminal.group.Get() == nil {
 				w.closeTerminal(tree, b.input.terminal)
