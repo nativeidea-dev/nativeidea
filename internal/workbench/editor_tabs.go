@@ -111,8 +111,10 @@ func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) 
 		ownerTree = w.project.GetUntracked()
 	}
 	tab := &buffer{
-		owner: w, document: doc, group: g, project: ownerTree, scrollRef: core.NewSignal[*core.Ref](cx, nil),
-		caret: core.NewSignal(cx, editor.Position{}), composing: core.NewSignal(cx, false),
+		owner: w, document: doc, group: g, project: ownerTree,
+		contentRev: core.NewSignal(cx, uint64(0)),
+		scrollRef:  core.NewSignal[*core.Ref](cx, nil),
+		caret:      core.NewSignal(cx, editor.Position{}), composing: core.NewSignal(cx, false),
 		editorFocus: core.NewSignal(cx, false),
 		pinned:      core.NewSignal(cx, pinned), preview: core.NewSignal(cx, preview),
 		viewChanged:        core.NewSignal(cx, uint64(0)),

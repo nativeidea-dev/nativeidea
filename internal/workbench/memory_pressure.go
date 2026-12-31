@@ -44,10 +44,8 @@ func (w *workbench) handleMemoryPressure(level core.MemoryPressure) {
 				continue
 			}
 			if tab.editorLayout != nil {
-				if critical {
-					trimEditorLayoutCaches(tab.editorLayout, false, true)
-				}
-				w.evictInactiveEditorHoldersInLayout(tab.editorLayout, 0, false)
+				trimEditorLayoutCaches(tab.editorLayout, !critical, critical)
+				w.evictInactiveEditorHoldersInLayout(tab.editorLayout, 0, !critical)
 			}
 			trimProjectTreeCaches(tab.tree, critical)
 		}
@@ -138,7 +136,10 @@ func (w *workbench) evictInactiveEditorHolders(maxKeep int) int {
 		if pt == nil || pt.tree == activeTree || pt.editorLayout == nil {
 			continue
 		}
-		evicted += w.evictInactiveEditorHoldersInLayout(pt.editorLayout, 0, false)
+		// Keep each background project tab's currently active editor mounted so
+		// switching project tabs stays instant with zero view teardown, while
+		// evicting all clean inactive tabs in background project tabs.
+		evicted += w.evictInactiveEditorHoldersInLayout(pt.editorLayout, 0, true)
 	}
 	if evicted > 0 {
 		scheduleOSMemoryRelease(false)
@@ -223,8 +224,12 @@ func (w *workbench) evictBufferHolder(b *buffer) {
 	}
 	b.content.Dispose()
 	b.editorMounted = false
+	b.contentEvicted = true
 	b.ref = baseeditor.Ref{}
 	b.scrollRef.Set(nil)
 	b.content = w.newTabContentHolder(b)
+	if b.contentRev != nil {
+		b.contentRev.Update(func(n uint64) uint64 { return n + 1 })
+	}
 	trimBufferCaches(b, false)
 }

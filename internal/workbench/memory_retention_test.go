@@ -221,3 +221,177 @@ public class SampleBean {
 		t.Fatalf("expected disposeProjectTree to clear tree directory/JVM/LSP caches")
 	}
 }
+
+// TestProjectTabSwitchPreservesActiveEditorAndEvictsBackgroundInactiveTabs verifies:
+//  1. Switching between project tabs keeps each project tab's active editor
+//     mounted (same id:document-editor node ID, zero teardown/remount),
+//  2. Clean inactive tabs in background project tabs are evicted down to 0, and
+//  3. When MemoryPressureCritical evicts a background project tab's active
+//     editor holder, switching back cleanly remounts id:document-editor and
+//     restores its caret position (never rendering a blank disposed holder).
+func TestProjectTabSwitchPreservesActiveEditorAndEvictsBackgroundInactiveTabs(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless workbench test")
+	}
+	parent := t.TempDir()
+	makeProj := func(name string) (string, []string) {
+		root := filepath.Join(parent, name)
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var rels []string
+		for i := 0; i < 6; i++ {
+			rel := fmt.Sprintf("File%d.java", i)
+			rels = append(rels, rel)
+			body := fmt.Sprintf("public class %sFile%d {\n    int line1 = 1;\n    int line2 = 2;\n    int line3 = 3;\n}\n", name, i)
+			if err := os.WriteFile(filepath.Join(root, rel), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root, rels
+	}
+
+	projA, filesA := makeProj("Alpha")
+	projB, filesB := makeProj("Beta")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, projA)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1280, 800))
+
+	treeA := waitProjectOpen(t, app, w)
+	for i, rel := range filesA {
+		r := rel
+		wantCount := i + 1
+		app.Post(func() { w.openEditor(treeA.root, r, editorOpening{}) })
+		app.WaitUntil(uiWait, func() bool {
+			return readOnUI(app, func() bool {
+				active := w.active.Get()
+				return len(w.allTabs()) >= wantCount && active != nil && sameEditorPath(active.path.Get(), r) && active.editorMounted
+			})
+		})
+	}
+	wantPosA := baseeditor.Position{Line: 2, Column: 4}
+	app.Post(func() {
+		w.active.Get().ref.SetSelections([]baseeditor.Selection{{Anchor: wantPosA, Head: wantPosA}})
+	})
+	app.Settle()
+	alphaEditorID := app.Find("id:document-editor").ID
+
+	// Open Project B in a second project tab and open 6 files there.
+	app.Post(func() {
+		trustProjectPath(t, w, projB)
+		w.openProjectInTab(projB)
+	})
+	app.WaitFor("id:project-tabs >> role:tab Beta", uiWait)
+	treeB := readOnUI(app, func() *projectTree { return w.project.Get() })
+	for i, rel := range filesB {
+		r := rel
+		wantCount := i + 1
+		app.Post(func() { w.openEditor(treeB.root, r, editorOpening{}) })
+		app.WaitUntil(uiWait, func() bool {
+			return readOnUI(app, func() bool {
+				active := w.active.Get()
+				return len(w.allTabs()) >= wantCount && active != nil && sameEditorPath(active.path.Get(), r) && active.editorMounted
+			})
+		})
+	}
+
+	// While Beta is active, Alpha (background project tab) should have ONLY its
+	// 1 active editor mounted (all 5 clean inactive tabs evicted).
+	alphaMountedInBg := readOnUI(app, func() int {
+		for _, pt := range w.projectTabs.Get() {
+			if pt.tree == treeA {
+				n := 0
+				for _, g := range pt.editorLayout.groups() {
+					for _, b := range g.tabs.Get() {
+						if b.editorMounted {
+							n++
+						}
+					}
+				}
+				return n
+			}
+		}
+		return -1
+	})
+	if alphaMountedInBg != 1 {
+		t.Fatalf("background project tab mounted editors = %d, want 1 (active editor preserved, inactive tabs evicted)", alphaMountedInBg)
+	}
+
+	// Switch back to Alpha and confirm exact same id:document-editor node ID (zero teardown/remount).
+	app.Press("id:project-tabs >> role:tab Alpha")
+	if got := app.Find("id:document-editor").ID; got != alphaEditorID {
+		t.Fatalf("Alpha editor node ID changed across project-tab switch: got %d, want %d", got, alphaEditorID)
+	}
+
+	// Switch to Beta, simulate MemoryPressureCritical (which evicts Alpha's active editor too),
+	// then switch back to Alpha and verify id:document-editor remounts cleanly with preserved caret.
+	app.Press("id:project-tabs >> role:tab Beta")
+	app.SimulateMemoryPressure(core.MemoryPressureCritical)
+	app.Settle()
+
+	alphaMountedAfterCritical := readOnUI(app, func() int {
+		for _, pt := range w.projectTabs.Get() {
+			if pt.tree == treeA {
+				n := 0
+				for _, g := range pt.editorLayout.groups() {
+					for _, b := range g.tabs.Get() {
+						if b.editorMounted {
+							n++
+						}
+					}
+				}
+				return n
+			}
+		}
+		return -1
+	})
+	if alphaMountedAfterCritical != 0 {
+		t.Fatalf("background project tab mounted editors after MemoryPressureCritical = %d, want 0", alphaMountedAfterCritical)
+	}
+
+	app.Press("id:project-tabs >> role:tab Alpha")
+	app.WaitFor("id:document-editor", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool {
+			active := w.active.Get()
+			if active == nil || !active.editorMounted {
+				return false
+			}
+			sels := active.ref.Selections()
+			return len(sels) > 0 && sels[0].Head == wantPosA
+		})
+	})
+
+	// Subsequent project-tab switches after critical-pressure recovery must once again
+	// preserve the remounted editor node ID without extra teardown/remount.
+	recoveredAlphaEditorID := app.Find("id:document-editor").ID
+	app.Press("id:project-tabs >> role:tab Beta")
+	app.Press("id:project-tabs >> role:tab Alpha")
+	if got := app.Find("id:document-editor").ID; got != recoveredAlphaEditorID {
+		t.Fatalf("Alpha editor node ID changed on post-recovery project-tab switch: got %d, want %d", got, recoveredAlphaEditorID)
+	}
+
+	// Activating an evicted inactive tab (File0.java) in Alpha remounts cleanly
+	// and preserves its node ID across subsequent project-tab switches.
+	app.Post(func() {
+		for _, b := range w.allTabs() {
+			if sameEditorPath(b.path.Get(), filesA[0]) {
+				w.activateTab(b, true)
+				break
+			}
+		}
+	})
+	app.WaitFor("id:document-editor >> text:AlphaFile0", uiWait)
+	file0EditorID := app.Find("id:document-editor").ID
+	app.Press("id:project-tabs >> role:tab Beta")
+	app.Press("id:project-tabs >> role:tab Alpha")
+	if got := app.Find("id:document-editor").ID; got != file0EditorID {
+		t.Fatalf("Evicted tab File0 editor node ID changed across project-tab switch: got %d, want %d", got, file0EditorID)
+	}
+}
