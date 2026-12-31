@@ -12,8 +12,13 @@ import (
 )
 
 const (
-	diagnosticWavyThickness   core.Points = 0.75
-	diagnosticUnderlineOffset core.Points = 1.5
+	// Match IntelliJ IDEA EffectPainter2D.WAVE_UNDERSCORE (0.7pt THIN_STROKE).
+	// NSGo's DecorationZigzag centers a 45° wave of half-amplitude max(t, 1.0)
+	// with miter joins around baseline + offset + t/2, so an offset of 3.0pt
+	// puts the top miter peaks at ~1.86pt below the baseline (zero collision
+	// with baseline glyphs) and bottom peaks at ~4.85pt (within a 22pt row).
+	diagnosticWavyThickness   core.Points = 0.7
+	diagnosticUnderlineOffset core.Points = 3.0
 )
 
 func (w *workbench) inspectionTextStyle(cx *core.Scope, role, language string) core.Style {

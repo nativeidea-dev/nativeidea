@@ -161,6 +161,9 @@ var ideaEditorAttributeRoles = map[string]string{
 	"MARKUP_ATTRIBUTE":             "syntaxAttribute",
 	"ERRORS_ATTRIBUTES":            "diagnosticError",
 	"WARNING_ATTRIBUTES":           "diagnosticWarning",
+	"INFO_ATTRIBUTES":              "diagnosticWeakWarning",
+	"WEAK_WARNING_ATTRIBUTES":      "diagnosticWeakWarning",
+	"TYPO":                         "diagnosticTypo",
 	"NATIVEIDEA_TYPO":              "diagnosticTypo",
 }
 

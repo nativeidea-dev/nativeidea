@@ -88,11 +88,8 @@ func (w *workbench) documentEditorStyles(cx *core.Scope, b *buffer, size, number
 		Inlay:              core.Style{Color: c["editorUsageHint"], FontSize: max(1, size-1)},
 		DiagnosticError:    w.inspectionTextStyle(cx, "diagnosticError", editorLanguage(b.fileType)),
 		DiagnosticWarning:  w.inspectionTextStyle(cx, "diagnosticWarning", editorLanguage(b.fileType)),
-		DiagnosticInfo: core.Style{
-			TextDecoration: core.TextDecorationUnderline, TextDecorationStyle: core.DecorationDotted,
-			TextDecorationColor: p.TextMuted.Faded(.8), TextUnderlineOffset: core.Pt(diagnosticUnderlineOffset),
-		},
-		DiagnosticHint: core.Style{TextDecoration: core.TextDecorationNone},
+		DiagnosticInfo:     w.inspectionTextStyle(cx, "diagnosticWeakWarning", editorLanguage(b.fileType)),
+		DiagnosticHint:     core.Style{TextDecoration: core.TextDecorationNone},
 	}
 }
 

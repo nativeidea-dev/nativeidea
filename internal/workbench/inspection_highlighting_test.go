@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"math"
 	"reflect"
 	"testing"
 
@@ -97,6 +98,21 @@ func TestDiagnosticWavyUnderlineMetrics(t *testing.T) {
 	wantThickness := core.Pt(diagnosticWavyThickness)
 	wantOffset := core.Pt(diagnosticUnderlineOffset)
 
+	// Guard against baseline glyph collisions under NSGo's DecorationZigzag
+	// geometry: amp = max(t, 1.0), centerline = offset + t/2, 90° miter tip
+	// overhang = t * sqrt(2) / 2. Top ink must clear the baseline by >= 1.5pt.
+	tPt := float64(diagnosticWavyThickness)
+	amp := math.Max(tPt, 1.0)
+	miter := tPt * math.Sqrt2 / 2
+	topInkBelowBaseline := float64(diagnosticUnderlineOffset) + tPt/2 - amp - miter
+	bottomInkBelowBaseline := float64(diagnosticUnderlineOffset) + tPt/2 + amp + miter
+	if topInkBelowBaseline < 1.5 {
+		t.Fatalf("zigzag top ink = %.3fpt below baseline, want >= 1.5pt to avoid baseline glyph collision", topInkBelowBaseline)
+	}
+	if bottomInkBelowBaseline > 5.2 {
+		t.Fatalf("zigzag bottom ink = %.3fpt below baseline, want <= 5.2pt to fit inside default editor row", bottomInkBelowBaseline)
+	}
+
 	checkZigzag := func(name string, got core.Style, wantColor core.Color) {
 		t.Helper()
 		if got.TextDecoration != core.TextDecorationUnderline || got.TextDecorationStyle != core.DecorationZigzag {
@@ -115,20 +131,19 @@ func TestDiagnosticWavyUnderlineMetrics(t *testing.T) {
 
 	app.Post(func() {
 		w.cx.Run(func() {
-			// Islands Dark: Error, Warning, Typo all use thin zigzag underlines close to the baseline.
+			// Islands Dark: Error, Warning, Weak Warning, and Typo all use IntelliJ IDEA-aligned
+			// zigzag underlines positioned cleanly below the text baseline.
 			darkStyles := w.documentEditorStyles(w.cx, b, 13, 20)
 			checkZigzag("dark DiagnosticError", darkStyles.DiagnosticError, core.RGB(0xfa6675))
 			checkZigzag("dark DiagnosticWarning", darkStyles.DiagnosticWarning, core.RGB(0xf2c55c))
 			if darkStyles.DiagnosticWarning.Background != core.Transparent {
 				t.Errorf("dark DiagnosticWarning background = %#x, want transparent", darkStyles.DiagnosticWarning.Background)
 			}
-			if darkStyles.DiagnosticInfo.TextDecorationStyle != core.DecorationDotted || darkStyles.DiagnosticInfo.TextUnderlineOffset != wantOffset {
-				t.Errorf("dark DiagnosticInfo = (%v, offset=%v), want dotted at %v", darkStyles.DiagnosticInfo.TextDecorationStyle, darkStyles.DiagnosticInfo.TextUnderlineOffset, wantOffset)
-			}
+			checkZigzag("dark DiagnosticInfo", darkStyles.DiagnosticInfo, core.RGB(0x857042))
 			if darkStyles.DiagnosticHint.TextDecoration != core.TextDecorationNone {
 				t.Errorf("dark DiagnosticHint decoration = %v, want none", darkStyles.DiagnosticHint.TextDecoration)
 			}
-			checkZigzag("dark diagnosticTypo", w.inspectionTextStyle(w.cx, "diagnosticTypo", "go"), core.RGB(0x59a869))
+			checkZigzag("dark diagnosticTypo", w.inspectionTextStyle(w.cx, "diagnosticTypo", "go"), core.RGB(0x7ec482))
 		})
 	})
 
@@ -154,16 +169,30 @@ func TestDiagnosticWavyUnderlineMetrics(t *testing.T) {
 	})
 	app.Post(func() {
 		w.cx.Run(func() {
-			// Islands Light: Error and Typo stay zigzag with tuned metrics; Warning stays background-only.
+			// Islands Light: Error, Weak Warning, and Typo stay zigzag with tuned metrics; Warning stays background-only.
 			lightStyles := w.documentEditorStyles(w.cx, b, 13, 20)
 			checkZigzag("light DiagnosticError", lightStyles.DiagnosticError, core.RGB(0xf50000))
 			if lightStyles.DiagnosticWarning.TextDecoration != core.TextDecorationNone || lightStyles.DiagnosticWarning.Background != core.RGB(0xfcf4d4) {
 				t.Errorf("light DiagnosticWarning = (deco=%v, bg=%#x), want none + #fcf4d4", lightStyles.DiagnosticWarning.TextDecoration, lightStyles.DiagnosticWarning.Background)
 			}
-			if lightStyles.DiagnosticInfo.TextDecorationStyle != core.DecorationDotted || lightStyles.DiagnosticInfo.TextUnderlineOffset != wantOffset {
-				t.Errorf("light DiagnosticInfo = (%v, offset=%v), want dotted at %v", lightStyles.DiagnosticInfo.TextDecorationStyle, lightStyles.DiagnosticInfo.TextUnderlineOffset, wantOffset)
+			checkZigzag("light DiagnosticInfo", lightStyles.DiagnosticInfo, core.RGB(0xb8bcc4))
+			if lightStyles.DiagnosticHint.TextDecoration != core.TextDecorationNone {
+				t.Errorf("light DiagnosticHint decoration = %v, want none", lightStyles.DiagnosticHint.TextDecoration)
 			}
 			checkZigzag("light diagnosticTypo", w.inspectionTextStyle(w.cx, "diagnosticTypo", "go"), core.RGB(0x3d9950))
+		})
+	})
+
+	app.Post(func() {
+		w.setAppearance(highContrast)
+	})
+	app.Post(func() {
+		w.cx.Run(func() {
+			hcStyles := w.documentEditorStyles(w.cx, b, 13, 20)
+			checkZigzag("high-contrast DiagnosticError", hcStyles.DiagnosticError, core.RGB(0xff6b78))
+			checkZigzag("high-contrast DiagnosticWarning", hcStyles.DiagnosticWarning, core.RGB(0xffd36b))
+			checkZigzag("high-contrast DiagnosticInfo", hcStyles.DiagnosticInfo, core.RGB(0xb39500))
+			checkZigzag("high-contrast diagnosticTypo", w.inspectionTextStyle(w.cx, "diagnosticTypo", "go"), core.RGB(0x6cbb7d))
 		})
 	})
 
@@ -175,4 +204,22 @@ func TestDiagnosticWavyUnderlineMetrics(t *testing.T) {
 		EffectColor:    core.RGB(0xf2c55c),
 	}
 	checkZigzag("icls EffectType=3", wavyAttr.style(), core.RGB(0xf2c55c))
+
+	// Imported .icls INFO_ATTRIBUTES and TYPO map to diagnosticWeakWarning and diagnosticTypo.
+	const schemeXML = `<scheme name="Custom Diagnostics"><attributes>
+		<option name="INFO_ATTRIBUTES"><value><option name="EFFECT_COLOR" value="998877"/><option name="EFFECT_TYPE" value="3"/></value></option>
+		<option name="TYPO"><value><option name="EFFECT_COLOR" value="44aa55"/><option name="EFFECT_TYPE" value="3"/></value></option>
+	</attributes></scheme>`
+	id, scheme, _, err := parseIdeaEditorScheme([]byte(schemeXML), "diag.icls")
+	if err != nil {
+		t.Fatalf("parseIdeaEditorScheme: %v", err)
+	}
+	app.Post(func() {
+		w.customEditorColorSchemes.Set(map[string]importedEditorScheme{id: scheme})
+		w.editorColorSchemeID.Set(id)
+		w.cx.Run(func() {
+			checkZigzag("icls INFO_ATTRIBUTES", w.inspectionTextStyle(w.cx, "diagnosticWeakWarning", "go"), core.RGB(0x998877))
+			checkZigzag("icls TYPO", w.inspectionTextStyle(w.cx, "diagnosticTypo", "go"), core.RGB(0x44aa55))
+		})
+	})
 }
