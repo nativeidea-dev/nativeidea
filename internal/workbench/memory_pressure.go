@@ -13,10 +13,13 @@ import (
 )
 
 // maxMountedInactiveTabs caps how many clean, recently used inactive editor
-// tabs keep their mounted NSGo UI subtree in memory simultaneously. Older
-// clean inactive tabs preserve their exact caret, selection, scroll offset,
-// and folds in b.initialView and lazily rebuild on re-activation.
-const maxMountedInactiveTabs = 3
+// tabs keep their mounted NSGo UI subtree in memory simultaneously. A cap of
+// 12 keeps typical working sets warm with zero holder rebuilds on tab switch
+// (preserving <16ms 60Hz tab switches) while still capping unbounded 20-50+
+// tab sessions. Older clean inactive tabs preserve their exact caret,
+// selection, scroll offset, and folds in b.initialView and lazily rebuild on
+// re-activation. OS memory pressure trims all clean inactive tabs to 0.
+const maxMountedInactiveTabs = 12
 
 func trimGlobalCaches() {
 	icons.TrimCache()
@@ -121,6 +124,23 @@ func trimBufferCaches(b *buffer, critical bool) {
 	}
 }
 
+// scheduleInactiveEditorEviction coalesces and defers inactive editor holder
+// eviction off the synchronous tab-activation frame so setActiveTab and
+// switchProjectTab never stall a 60Hz frame on core.Holder.Dispose.
+func (w *workbench) scheduleInactiveEditorEviction() {
+	if w == nil || w.disposed || w.pendingHolderEviction {
+		return
+	}
+	w.pendingHolderEviction = true
+	w.cx.Post(func() {
+		w.pendingHolderEviction = false
+		if w.disposed || w.cx.Disposed() {
+			return
+		}
+		w.evictInactiveEditorHolders(maxMountedInactiveTabs)
+	})
+}
+
 // evictInactiveEditorHolders enforces an LRU cap on mounted inactive text
 // editor tabs across the active layout (and any background project tabs).
 func (w *workbench) evictInactiveEditorHolders(maxKeep int) int {
@@ -128,19 +148,21 @@ func (w *workbench) evictInactiveEditorHolders(maxKeep int) int {
 		return 0
 	}
 	evicted := 0
-	if layout := w.editorLayout.GetUntracked(); layout != nil {
-		evicted += w.evictInactiveEditorHoldersInLayout(layout, maxKeep, true)
-	}
-	activeTree := w.project.GetUntracked()
-	for _, pt := range w.projectTabs.GetUntracked() {
-		if pt == nil || pt.tree == activeTree || pt.editorLayout == nil {
-			continue
+	w.cx.Batch(func() {
+		if layout := w.editorLayout.GetUntracked(); layout != nil {
+			evicted += w.evictInactiveEditorHoldersInLayout(layout, maxKeep, true)
 		}
-		// Keep each background project tab's currently active editor mounted so
-		// switching project tabs stays instant with zero view teardown, while
-		// evicting all clean inactive tabs in background project tabs.
-		evicted += w.evictInactiveEditorHoldersInLayout(pt.editorLayout, 0, true)
-	}
+		activeTree := w.project.GetUntracked()
+		for _, pt := range w.projectTabs.GetUntracked() {
+			if pt == nil || pt.tree == activeTree || pt.editorLayout == nil {
+				continue
+			}
+			// Keep each background project tab's currently active editor mounted so
+			// switching project tabs stays instant with zero view teardown, while
+			// evicting all clean inactive tabs in background project tabs.
+			evicted += w.evictInactiveEditorHoldersInLayout(pt.editorLayout, 0, true)
+		}
+	})
 	if evicted > 0 {
 		scheduleOSMemoryRelease(false)
 	}

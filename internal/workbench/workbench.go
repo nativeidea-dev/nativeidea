@@ -154,6 +154,7 @@ type workbench struct {
 	pendingSessionTabs               map[*projectTab]bool
 	pendingStartupProjectDirty       bool
 	pendingProjectPersistStop        func() bool
+	pendingHolderEviction            bool
 	lightEdit                        *core.Signal[bool]
 	auxiliaryEditor                  bool
 	disposed                         bool
