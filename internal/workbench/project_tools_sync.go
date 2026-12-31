@@ -1430,28 +1430,50 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 	var (
 		windowFocused atomic.Bool
 		isForeground  atomic.Bool
+		lastRegainNs  atomic.Int64
 	)
+	focusSettle := min(1500*time.Millisecond, recheckInterval)
+	watchSettle := min(1500*time.Millisecond, interval)
 	focusWake := make(chan struct{}, 1)
-	notifyFocus := func() {
+	notifyFocus := func(regained bool) {
 		if windowFocused.Load() && isForeground.Load() {
+			if regained {
+				lastRegainNs.Store(time.Now().UnixNano())
+			}
 			select {
 			case focusWake <- struct{}{}:
 			default:
 			}
 		}
 	}
+	var focusEffectInit bool
 	cx.Effect(func() {
 		focused := cx.Env().Lifecycle() == core.LifecycleActive && cx.Env().WindowFocused()
-		windowFocused.Store(focused)
-		if focused {
-			notifyFocus()
+		prev := windowFocused.Swap(focused)
+		if !focusEffectInit {
+			focusEffectInit = true
+			if focused {
+				notifyFocus(false)
+			}
+			return
+		}
+		if focused && !prev {
+			notifyFocus(true)
 		}
 	})
+	var fgEffectInit bool
 	cx.Effect(func() {
 		fg := w.project.Get() == tree
-		isForeground.Store(fg)
-		if fg {
-			notifyFocus()
+		prev := isForeground.Swap(fg)
+		if !fgEffectInit {
+			fgEffectInit = true
+			if fg {
+				notifyFocus(false)
+			}
+			return
+		}
+		if fg && !prev {
+			notifyFocus(true)
 		}
 	})
 
@@ -1490,6 +1512,17 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 				if !recheckDue {
 					continue
 				}
+				// Defer idle-accumulated rechecks briefly after focus regain so
+				// initial clicks, keystrokes, and tab switches are never delayed.
+				if focusSettle > 0 {
+					settle := time.NewTimer(focusSettle)
+					select {
+					case <-watchCtx.Done():
+						settle.Stop()
+						return
+					case <-settle.C:
+					}
+				}
 				if !w.lspAutoInstallEnabledAtomic() || !windowFocused.Load() || !isForeground.Load() {
 					continue
 				}
@@ -1508,6 +1541,13 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 			case <-watchTicker.C:
 				if !w.lspAutoInstallEnabledAtomic() || !windowFocused.Load() || !isForeground.Load() {
 					continue
+				}
+				// Never delay initial baseline capture (lastFP == ""); only
+				// defer ticks landing immediately after a real focus regain.
+				if lastFP != "" && watchSettle > 0 {
+					if regainedAt := lastRegainNs.Load(); regainedAt > 0 && time.Since(time.Unix(0, regainedAt)) < watchSettle {
+						continue
+					}
 				}
 				// Only scan while project is trusted (tree.lsp.trusted is atomic).
 				if tree.lsp == nil || !tree.lsp.trusted.Load() {

@@ -511,6 +511,9 @@ func (w *workbench) switchProjectTab(target *projectTab) {
 		return
 	}
 	prev := w.activeProjectTab()
+	if prev != nil && prev.tree != nil {
+		prev.tree.cancelDeferredUnexpandedCheck()
+	}
 	w.syncActiveProjectTab()
 	w.cx.Batch(func() {
 		if w.openDialog.Get() != "" {

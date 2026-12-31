@@ -260,6 +260,7 @@ type workbench struct {
 	autoToolSyncDebounce             time.Duration
 	autoToolSyncWatchInterval        time.Duration
 	autoToolSyncRecheckInterval      time.Duration
+	gitStatusWatchIntervalForTest    time.Duration
 	autoToolSyncOnDone               func(projectToolSyncReport)
 	pythonPreferences                *core.Persisted[pythonGlobalPreferences]
 	pythonProjectPreferences         *core.Persisted[map[string]pythonProjectPreferences]
