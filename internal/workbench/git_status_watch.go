@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"hash/fnv"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -127,27 +128,48 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 	var active atomic.Bool
 	var foreground atomic.Bool
 	var enabled atomic.Bool
+	var lastRegainNs atomic.Int64
 	wake := make(chan struct{}, 1)
 	snap := &gitWatchSnapshot{}
 
+	signalWake := func(regained bool) {
+		if regained {
+			lastRegainNs.Store(time.Now().UnixNano())
+		}
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+
+	var activeInit bool
 	cx.Effect(func() {
 		isActive := cx.Env().Lifecycle() == core.LifecycleActive && cx.Env().WindowFocused()
 		prev := active.Swap(isActive)
-		if isActive && !prev {
-			select {
-			case wake <- struct{}{}:
-			default:
+		if !activeInit {
+			activeInit = true
+			if isActive {
+				signalWake(false)
 			}
+			return
+		}
+		if isActive && !prev {
+			signalWake(true)
 		}
 	})
+	var fgInit bool
 	cx.Effect(func() {
 		isFG := w.project.Get() == tree
 		prev := foreground.Swap(isFG)
-		if isFG && !prev {
-			select {
-			case wake <- struct{}{}:
-			default:
+		if !fgInit {
+			fgInit = true
+			if isFG {
+				signalWake(false)
 			}
+			return
+		}
+		if isFG && !prev {
+			signalWake(true)
 		}
 	})
 	cx.Effect(func() {
@@ -237,6 +259,12 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 				if !enabled.Load() || !active.Load() {
 					continue
 				}
+			} else if !woke && haveBaseline {
+				// Respect the same 300ms settle window when a periodic 2.5s tick
+				// lands immediately after a real focus/foreground regain.
+				if regainedAt := lastRegainNs.Load(); regainedAt > 0 && time.Since(time.Unix(0, regainedAt)) < gitStatusWatchFocusDelay {
+					continue
+				}
 			}
 			if !woke && !foreground.Load() {
 				bgTicks++
@@ -287,26 +315,13 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 			lastExpanded = expanded
 			lastDirMtime = dirMtime
 			tree.focusGitMeta.update(gitMetaHash)
-			var preloadedDirs []dirBatchResult
-			for _, dir := range changedDirs {
-				if ctx.Err() != nil {
-					return
-				}
-				clean := filepath.Clean(dir)
-				folder, err := tree.root.List(clean)
-				preloadedDirs = append(preloadedDirs, dirBatchResult{path: clean, dir: folder, err: err})
-			}
 			cx.Post(func() {
-				if ctx.Err() != nil || !w.gitIntegrationEnabled() || g.busy.Get() {
+				if ctx.Err() != nil || w.project.Get() != tree || !w.gitIntegrationEnabled() || g.busy.Get() {
 					return
 				}
 				cx.Batch(func() {
-					if len(preloadedDirs) > 0 {
-						for i := range preloadedDirs {
-							tree.reads[preloadedDirs[i].path]++
-							preloadedDirs[i].id = tree.reads[preloadedDirs[i].path]
-						}
-						tree.applyDirBatchResults(preloadedDirs)
+					if len(changedDirs) > 0 {
+						tree.readDirsBatch(changedDirs)
 					}
 					if tree.javaHierarchy != nil {
 						tree.javaHierarchy.Invalidate()
@@ -314,7 +329,7 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 					if tree.springIndex != nil {
 						tree.springIndex.Invalidate()
 					}
-					if len(preloadedDirs) > 0 && (tree.javaHierarchy != nil || tree.springIndex != nil) {
+					if len(changedDirs) > 0 && (tree.javaHierarchy != nil || tree.springIndex != nil) {
 						tree.invalidateJavaFileCache()
 					}
 					tree.todo.invalidate()
@@ -323,6 +338,32 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 			})
 		}
 	}()
+}
+
+func readBoundedFile(p string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
+// resolveGitCommonDir resolves a linked worktree's shared git common directory
+// via <gitDir>/commondir, falling back to gitDir for standard repositories.
+func resolveGitCommonDir(gitDir string) string {
+	data, err := readBoundedFile(filepath.Join(gitDir, "commondir"), 4096)
+	if err != nil {
+		return gitDir
+	}
+	target := strings.TrimSpace(string(data))
+	if target == "" {
+		return gitDir
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(gitDir, target)
+	}
+	return filepath.Clean(target)
 }
 
 func computeGitMetadataFingerprint(repoRoots []string) uint64 {
@@ -341,12 +382,41 @@ func computeGitMetadataFingerprint(repoRoots []string) uint64 {
 		_, _ = h.Write([]byte(":"))
 		_, _ = h.Write([]byte(strconv.FormatUint(uint64(info.Mode()), 16)))
 	}
+	statAndHashSmallRef := func(label, p string) {
+		statFile(label, p)
+		if data, err := readBoundedFile(p, 256); err == nil {
+			_, _ = h.Write([]byte("="))
+			_, _ = h.Write([]byte(strings.TrimSpace(string(data))))
+		}
+	}
 	for _, repo := range repoRoots {
 		gitDir := resolveGitMetadataDir(repo)
 		if gitDir != "" {
-			for _, name := range []string{"index", "HEAD", "MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "packed-refs"} {
+			commonDir := resolveGitCommonDir(gitDir)
+			for _, name := range []string{
+				"index", "HEAD", "MERGE_HEAD", "REBASE_HEAD",
+				"CHERRY_PICK_HEAD", "REVERT_HEAD", "ORIG_HEAD", "FETCH_HEAD",
+			} {
 				statFile("git:"+repo+":"+name, filepath.Join(gitDir, name))
 			}
+			// Read bounded HEAD to follow symbolic refs (e.g. git reset --soft HEAD~1
+			// updates refs/heads/<branch> without touching index or HEAD).
+			if headRaw, err := readBoundedFile(filepath.Join(gitDir, "HEAD"), 256); err == nil {
+				headLine := strings.TrimSpace(string(headRaw))
+				_, _ = h.Write([]byte("headval:" + repo + ":" + headLine))
+				if refPath, ok := strings.CutPrefix(headLine, "ref:"); ok {
+					refPath = strings.TrimSpace(refPath)
+					if refPath != "" {
+						relRef := filepath.FromSlash(refPath)
+						statAndHashSmallRef("gitref:common:"+repo+":"+refPath, filepath.Join(commonDir, relRef))
+						if commonDir != gitDir {
+							statAndHashSmallRef("gitref:local:"+repo+":"+refPath, filepath.Join(gitDir, relRef))
+						}
+					}
+				}
+			}
+			statFile("gitcommon:"+repo+":packed-refs", filepath.Join(commonDir, "packed-refs"))
+			statAndHashSmallRef("gitcommon:"+repo+":refs/stash", filepath.Join(commonDir, "refs", "stash"))
 		}
 		statFile("ignore:"+repo, filepath.Join(repo, ".gitignore"))
 	}

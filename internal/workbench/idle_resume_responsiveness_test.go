@@ -3,10 +3,14 @@ package workbench
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -345,19 +349,26 @@ func TestFocusRegainDetectsRealExternalChangesAndBatchesDirUpdates(t *testing.T)
 	triggerActivation()
 	app.WaitFor("id:document-editor >> text:externally edited after idle", uiWait)
 
-	// 3. External Git metadata change (.git/HEAD) with no tab or dir changes still triggers git.refresh.
+	// 3. External Git metadata change (.git/HEAD) with no tab or dir changes still triggers git.refresh and ScopeContext refresh.
+	var scopeBefore uint64
 	postSyncTest(app, func() {
 		gitBefore = w.project.Get().git.refresh.GetUntracked()
+		scopeBefore = w.project.Get().scopeRequest
 	})
 	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/feature-idle\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	triggerActivation()
+	var scopeAfter uint64
 	postSyncTest(app, func() {
 		gitAfter = w.project.Get().git.refresh.GetUntracked()
+		scopeAfter = w.project.Get().scopeRequest
 	})
 	if gitAfter <= gitBefore {
 		t.Fatalf("expected git.refresh to increment when .git/HEAD changed externally (%d -> %d)", gitBefore, gitAfter)
+	}
+	if scopeAfter <= scopeBefore {
+		t.Fatalf("expected ScopeContext to refresh when .git/HEAD changed externally (%d -> %d)", scopeBefore, scopeAfter)
 	}
 
 	// 4. Rapid burst of inactive->active toggles coalesces cleanly without extra refresh storms.
@@ -385,5 +396,298 @@ func TestFocusRegainDetectsRealExternalChangesAndBatchesDirUpdates(t *testing.T)
 	})
 	if revAfter != revBefore || gitAfter != gitBefore {
 		t.Fatalf("rapid no-op focus burst triggered spurious refreshes: rev %d->%d, git %d->%d", revBefore, revAfter, gitBefore, gitAfter)
+	}
+}
+
+func runGitCmdForTest(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test User",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test User",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestComputeGitMetadataFingerprintCoverage(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := t.TempDir()
+	runGitCmdForTest(t, repo, "init", "-b", "main")
+	runGitCmdForTest(t, repo, "config", "user.name", "Test User")
+	runGitCmdForTest(t, repo, "config", "user.email", "test@example.com")
+
+	f1 := filepath.Join(repo, "a.txt")
+	if err := os.WriteFile(f1, []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmdForTest(t, repo, "add", "a.txt")
+	runGitCmdForTest(t, repo, "commit", "-m", "c1")
+
+	if err := os.WriteFile(f1, []byte("v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmdForTest(t, repo, "add", "a.txt")
+	runGitCmdForTest(t, repo, "commit", "-m", "c2")
+
+	// 1. git reset --soft HEAD~1 updates refs/heads/main without touching HEAD or index.
+	fpBeforeSoftReset := computeGitMetadataFingerprint([]string{repo})
+	runGitCmdForTest(t, repo, "reset", "--soft", "HEAD~1")
+	fpAfterSoftReset := computeGitMetadataFingerprint([]string{repo})
+	if fpAfterSoftReset == fpBeforeSoftReset {
+		t.Fatalf("computeGitMetadataFingerprint did not change after git reset --soft HEAD~1")
+	}
+
+	// Re-commit so working tree is clean for stash tests.
+	runGitCmdForTest(t, repo, "commit", "-m", "c2-again")
+
+	// 2. git stash push + git stash drop must each change the fingerprint.
+	if err := os.WriteFile(f1, []byte("v3-dirty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fpBeforeStash := computeGitMetadataFingerprint([]string{repo})
+	runGitCmdForTest(t, repo, "stash", "push", "-m", "wip")
+	fpAfterStashPush := computeGitMetadataFingerprint([]string{repo})
+	if fpAfterStashPush == fpBeforeStash {
+		t.Fatalf("computeGitMetadataFingerprint did not change after git stash push")
+	}
+	runGitCmdForTest(t, repo, "stash", "drop")
+	fpAfterStashDrop := computeGitMetadataFingerprint([]string{repo})
+	if fpAfterStashDrop == fpAfterStashPush {
+		t.Fatalf("computeGitMetadataFingerprint did not change after git stash drop")
+	}
+
+	// 3. Linked worktree: resolveGitCommonDir resolves commondir and detects git pack-refs --all.
+	wtParent := t.TempDir()
+	wtDir := filepath.Join(wtParent, "linked-wt")
+	runGitCmdForTest(t, repo, "worktree", "add", "-b", "wt-branch", wtDir)
+	t.Cleanup(func() {
+		_ = exec.Command("git", "-C", repo, "worktree", "remove", "--force", wtDir).Run()
+	})
+
+	wtGitDir := resolveGitMetadataDir(wtDir)
+	wtCommonDir := resolveGitCommonDir(wtGitDir)
+	mainGitDir, err := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCommonDir, err := filepath.EvalSymlinks(wtCommonDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCommonDir != mainGitDir {
+		t.Fatalf("resolveGitCommonDir(%q) = %q, want %q", wtGitDir, gotCommonDir, mainGitDir)
+	}
+
+	// Create a fresh loose branch ref so git pack-refs --all rewrites <commonDir>/packed-refs.
+	runGitCmdForTest(t, wtDir, "branch", "pack-me")
+	fpBeforePack := computeGitMetadataFingerprint([]string{wtDir})
+	runGitCmdForTest(t, wtDir, "pack-refs", "--all")
+	fpAfterPack := computeGitMetadataFingerprint([]string{wtDir})
+	if fpAfterPack == fpBeforePack {
+		t.Fatalf("computeGitMetadataFingerprint did not change on linked worktree after git pack-refs --all")
+	}
+}
+
+func TestFocusRegainDetectsUnexpandedSubdirExternalEditAndNoOpStaysZeroWrites(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless host controls lifecycle transitions directly")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitCmdForTest(t, repo, "init", "-b", "main")
+	runGitCmdForTest(t, repo, "config", "user.name", "Test User")
+	runGitCmdForTest(t, repo, "config", "user.email", "test@example.com")
+
+	nestedDir := filepath.Join(repo, "sub", "nested")
+	if err := os.MkdirAll(nestedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nestedFile := filepath.Join(nestedDir, "code.go")
+	if err := os.WriteFile(nestedFile, []byte("package nested\n\nfunc Value() int { return 1 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# demo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmdForTest(t, repo, "add", ".")
+	runGitCmdForTest(t, repo, "commit", "-m", "initial")
+
+	activeEnv := core.Environment{
+		OS:        core.OSWindows,
+		Idiom:     core.IdiomDesktop,
+		Locale:    "en",
+		Lifecycle: core.LifecycleActive,
+	}
+	inactiveEnv := activeEnv
+	inactiveEnv.Lifecycle = core.LifecycleInactive
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, repo)
+		return w.view()
+	}, nsgotest.Size(1120, 760), nsgotest.Environment(activeEnv))
+
+	app.WaitFor("id:folder-entries >> text:README.md", uiWait)
+
+	// Wait for initial Git status and focusGitMeta baseline to settle; keep sub/nested UNEXPANDED.
+	app.WaitUntil(uiWait, func() bool {
+		ready := false
+		postSyncTest(app, func() {
+			tree := w.project.Get()
+			if tree == nil {
+				return
+			}
+			ready = tree.git.status.GetUntracked() != nil && tree.focusGitMeta.isReady()
+		})
+		return ready
+	})
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		tree.deferredSyncDelay = 120 * time.Millisecond
+		// Confirm sub and sub/nested are NOT expanded.
+		tree.expanded.Set([]string{"."})
+	})
+	app.Settle()
+
+	// 1. True no-op focus regain on a real Git repo triggers ZERO UI signal writes even after deferred check runs.
+	var (
+		revBefore   int
+		gitBefore   uint64
+		scopeBefore uint64
+		todoBefore  uint64
+	)
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		revBefore = tree.revision.GetUntracked()
+		gitBefore = tree.git.refresh.GetUntracked()
+		scopeBefore = tree.scopeRequest
+		todoBefore = tree.todo.refresh.GetUntracked()
+	})
+	app.SetEnvironment(inactiveEnv)
+	app.Settle()
+	app.SetEnvironment(activeEnv)
+	app.Advance(250 * time.Millisecond)
+	app.WaitUntil(uiWait, func() bool {
+		done := false
+		postSyncTest(app, func() { done = !w.project.Get().syncing })
+		return done
+	})
+	// Allow deferred unexpanded check (120ms + git status) to finish off-engine.
+	time.Sleep(350 * time.Millisecond)
+	app.Settle()
+
+	var (
+		revAfter   int
+		gitAfter   uint64
+		scopeAfter uint64
+		todoAfter  uint64
+	)
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		revAfter = tree.revision.GetUntracked()
+		gitAfter = tree.git.refresh.GetUntracked()
+		scopeAfter = tree.scopeRequest
+		todoAfter = tree.todo.refresh.GetUntracked()
+	})
+	if revAfter != revBefore || gitAfter != gitBefore || scopeAfter != scopeBefore || todoAfter != todoBefore {
+		t.Fatalf("no-op focus regain with deferred check triggered UI writes: rev %d->%d git %d->%d scope %d->%d todo %d->%d",
+			revBefore, revAfter, gitBefore, gitAfter, scopeBefore, scopeAfter, todoBefore, todoAfter)
+	}
+
+	// 2. External edit inside unexpanded sub/nested/code.go is detected asynchronously after focus regain.
+	if err := os.WriteFile(nestedFile, []byte("package nested\n\nfunc Value() int { return 42 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.SetEnvironment(inactiveEnv)
+	app.Settle()
+	app.SetEnvironment(activeEnv)
+	pingStart := time.Now()
+	postSyncTest(app, func() {})
+	if d := time.Since(pingStart); d > 250*time.Millisecond {
+		t.Fatalf("initial focus regain stalled UI thread: %v", d)
+	}
+	app.Advance(250 * time.Millisecond)
+
+	hasChange := func(target string) bool {
+		found := false
+		postSyncTest(app, func() {
+			st := w.project.Get().git.status.GetUntracked()
+			if st == nil {
+				return
+			}
+			found = slices.ContainsFunc(st.Changes, func(ch workspace.GitChange) bool {
+				return filepath.ToSlash(ch.Path) == target
+			})
+		})
+		return found
+	}
+	app.WaitUntil(uiWait, func() bool { return hasChange("sub/nested/code.go") })
+
+	postSyncTest(app, func() {
+		scopeAfter = w.project.Get().scopeRequest
+	})
+	if scopeAfter <= scopeBefore {
+		t.Fatalf("expected ScopeContext to refresh after deferred unexpanded edit (%d -> %d)", scopeBefore, scopeAfter)
+	}
+
+	// 3. New untracked file inside unexpanded sub/nested/untracked.go is also detected asynchronously.
+	if err := os.WriteFile(filepath.Join(nestedDir, "untracked.go"), []byte("package nested\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.SetEnvironment(inactiveEnv)
+	app.Settle()
+	app.SetEnvironment(activeEnv)
+	app.Advance(250 * time.Millisecond)
+	app.WaitUntil(uiWait, func() bool { return hasChange("sub/nested/untracked.go") })
+
+	// 4. Losing focus before the calm settle delay expires cancels the deferred check cleanly.
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		tree.deferredSyncDelay = 500 * time.Millisecond
+		gitBefore = tree.git.refresh.GetUntracked()
+	})
+	if err := os.WriteFile(filepath.Join(nestedDir, "canceled.go"), []byte("package nested\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.SetEnvironment(inactiveEnv)
+	app.Settle()
+	app.SetEnvironment(activeEnv)
+	app.Advance(250 * time.Millisecond)
+	app.WaitUntil(uiWait, func() bool {
+		done := false
+		postSyncTest(app, func() { done = !w.project.Get().syncing })
+		return done
+	})
+	// Immediately lose focus well before the 500ms deferred delay elapses.
+	app.SetEnvironment(inactiveEnv)
+	app.Settle()
+	time.Sleep(650 * time.Millisecond)
+	app.Settle()
+	postSyncTest(app, func() {
+		gitAfter = w.project.Get().git.refresh.GetUntracked()
+	})
+	if gitAfter != gitBefore {
+		t.Fatalf("expected focus loss to cancel deferred unexpanded check, but git.refresh changed %d -> %d", gitBefore, gitAfter)
 	}
 }

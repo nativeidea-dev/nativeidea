@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
@@ -48,6 +49,9 @@ type projectTree struct {
 	resync             bool
 	resyncForced       bool
 	focusGitMeta       focusGitMetaState
+	focusGitStatus     focusGitMetaState
+	deferredSyncCancel context.CancelFunc
+	deferredSyncDelay  time.Duration
 	navigation         *core.Signal[navigationHistory]
 	find               *findDock
 	usages             *findDock
@@ -507,6 +511,60 @@ func (t *projectTree) applyDirBatchResults(results []dirBatchResult) (anyChanged
 		t.ref.RevealItem(selected)
 	}
 	return anyChanged, rootChanged
+}
+
+// cancelDeferredUnexpandedCheck cancels any pending low-priority post-focus
+// unexpanded-subdirectory check for this project tree.
+func (t *projectTree) cancelDeferredUnexpandedCheck() {
+	if t != nil && t.deferredSyncCancel != nil {
+		t.deferredSyncCancel()
+		t.deferredSyncCancel = nil
+	}
+}
+
+// readDirsBatch reloads a set of local project directories off the engine
+// goroutine while reserving per-path read generations up front on the UI
+// thread so any concurrent tree.read(dir) cleanly supersedes stale results.
+func (t *projectTree) readDirsBatch(dirs []string) {
+	if t == nil || len(dirs) == 0 || t.w.project.Get() != t {
+		return
+	}
+	type pendingDir struct {
+		path string
+		id   uint64
+	}
+	pending := make([]pendingDir, 0, len(dirs))
+	seen := make(map[string]bool, len(dirs))
+	for _, dir := range dirs {
+		clean, ok := isLocalProjectDirPath(t, dir)
+		if !ok || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		t.reads[clean]++
+		pending = append(pending, pendingDir{path: clean, id: t.reads[clean]})
+	}
+	if len(pending) == 0 {
+		return
+	}
+	go func() {
+		results := make([]dirBatchResult, 0, len(pending))
+		for _, p := range pending {
+			if t.ctx.Err() != nil {
+				return
+			}
+			folder, err := t.root.List(p.path)
+			results = append(results, dirBatchResult{path: p.path, id: p.id, dir: folder, err: err})
+		}
+		t.w.cx.Post(func() {
+			if t.ctx.Err() != nil || t.w.project.Get() != t {
+				return
+			}
+			t.w.cx.Batch(func() {
+				t.applyDirBatchResults(results)
+			})
+		})
+	}()
 }
 
 // A directory read belongs to this project and path. Expanding another branch

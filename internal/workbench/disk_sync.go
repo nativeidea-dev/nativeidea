@@ -1,10 +1,13 @@
 package workbench
 
 import (
+	"context"
 	"errors"
+	"hash/fnv"
 	"io/fs"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -67,8 +70,9 @@ func (s *focusGitMetaState) reset() {
 }
 
 const (
-	refreshProjectID = "project.refresh"
-	syncOnFocusID    = "files.syncOnFocus"
+	refreshProjectID                   = "project.refresh"
+	syncOnFocusID                      = "files.syncOnFocus"
+	defaultDeferredUnexpandedSyncDelay = 1500 * time.Millisecond
 )
 
 // watchWindowActivation triggers syncProject only on real OS window
@@ -91,7 +95,13 @@ func (w *workbench) watchWindowActivation() {
 		}
 		prevActive := wasActive
 		wasActive = active
-		if !active || !sync || prevActive {
+		if !active {
+			if tree := w.project.GetUntracked(); tree != nil {
+				tree.cancelDeferredUnexpandedCheck()
+			}
+			return
+		}
+		if !sync || prevActive {
 			return
 		}
 		// Read the active project untracked so switching between already-open
@@ -127,6 +137,7 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 		}
 		return
 	}
+	tree.cancelDeferredUnexpandedCheck()
 	// Remote projects always perform the full sync path.
 	if tree.remote != nil {
 		forced = true
@@ -205,21 +216,8 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 		err   error
 	}
 	go func() {
-		results := make([]result, 0, len(checks))
-		for _, check := range checks {
-			if tree.ctx.Err() != nil {
-				return
-			}
-			if forced {
-				next, err := check.baseline.ReadEditorCurrent()
-				results = append(results, result{check, next, err})
-				continue
-			}
-			next, changed, err := check.baseline.ReadEditorCurrentIfChanged()
-			if changed || err != nil {
-				results = append(results, result{check, next, err})
-			}
-		}
+		// Refresh directories before reading open tabs so remote projects load
+		// updated remote directory caches before ReadEditorCurrent runs.
 		var dirResults []dirBatchResult
 		for _, dc := range localDirs {
 			if tree.ctx.Err() != nil {
@@ -237,6 +235,21 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 				continue
 			}
 			dirResults = append(dirResults, dirBatchResult{path: dc.path, id: dc.id, dir: dir, err: err})
+		}
+		results := make([]result, 0, len(checks))
+		for _, check := range checks {
+			if tree.ctx.Err() != nil {
+				return
+			}
+			if forced {
+				next, err := check.baseline.ReadEditorCurrent()
+				results = append(results, result{check, next, err})
+				continue
+			}
+			next, changed, err := check.baseline.ReadEditorCurrentIfChanged()
+			if changed || err != nil {
+				results = append(results, result{check, next, err})
+			}
 		}
 		gitMetaChanged := false
 		if !forced && len(gitRoots) > 0 && tree.ctx.Err() == nil {
@@ -266,7 +279,10 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 					if tree.springIndex != nil {
 						tree.springIndex.Invalidate()
 					}
-					if dirsChanged || rootChanged {
+					if gitMetaChanged && (tree.javaHierarchy != nil || tree.springIndex != nil) {
+						tree.invalidateJavaFileCache()
+					}
+					if dirsChanged || rootChanged || gitMetaChanged {
 						tree.refreshScopeContext()
 					}
 				}
@@ -276,7 +292,147 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 				tree.resync = false
 				tree.resyncForced = false
 				w.runSyncProject(tree, nextForced)
+				return
 			}
+			if !forced && !tabsChanged && !dirsChanged && !gitMetaChanged && len(gitRoots) > 0 {
+				w.scheduleDeferredUnexpandedCheck(tree)
+			}
+		})
+	}()
+}
+
+func hashGitStatusForDeferredCheck(status *workspace.GitStatus) uint64 {
+	h := fnv.New64a()
+	if status == nil {
+		return h.Sum64()
+	}
+	_, _ = h.Write([]byte(status.Branch + "\x00" + status.Upstream + "\x00"))
+	for _, ch := range status.Changes {
+		_, _ = h.Write([]byte(ch.Path + "\x00" + ch.Original + "\x00"))
+		_, _ = h.Write([]byte{ch.Index, ch.Worktree, 0})
+	}
+	return h.Sum64()
+}
+
+// scheduleDeferredUnexpandedCheck runs a cancelable, low-priority background
+// Git status probe after a calm focus-settle window so external edits or new
+// untracked files inside unexpanded subdirectories are discovered without
+// contending with initial focus-regain interaction or causing any UI signal
+// writes on a no-op resume.
+func (w *workbench) scheduleDeferredUnexpandedCheck(tree *projectTree) {
+	if tree == nil || tree.remote != nil || w.project.Get() != tree || w.closing.Get() || w.confirming {
+		return
+	}
+	if !w.gitIntegrationEnabled() || tree.git.busy.Get() || w.cx.Env().Lifecycle() != core.LifecycleActive {
+		return
+	}
+	tree.cancelDeferredUnexpandedCheck()
+	delay := tree.deferredSyncDelay
+	if delay <= 0 {
+		delay = defaultDeferredUnexpandedSyncDelay
+	}
+	deferredCtx, cancel := context.WithCancel(tree.ctx)
+	tree.deferredSyncCancel = cancel
+
+	baselineStatus := tree.git.status.GetUntracked()
+	baselineNested := tree.git.nestedStatus.GetUntracked()
+	roots := tree.git.roots.GetUntracked()
+	var nestedRel []string
+	for _, r := range roots {
+		if r.Relative != "" && r.Relative != "." {
+			nestedRel = append(nestedRel, r.Relative)
+		}
+	}
+
+	go func() {
+		posted := false
+		defer func() {
+			if !posted {
+				cancel()
+			}
+		}()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-deferredCtx.Done():
+			return
+		case <-timer.C:
+		}
+		if deferredCtx.Err() != nil {
+			return
+		}
+		gitCtx := tree.root.GitOperationContext(deferredCtx)
+		liveStatus, statusErr := tree.root.GitStatus(gitCtx)
+		if deferredCtx.Err() != nil {
+			return
+		}
+		changed := false
+		if statusErr == nil {
+			if baselineStatus != nil {
+				changed = !gitStatusEqual(baselineStatus, &liveStatus)
+			} else {
+				changed = tree.focusGitStatus.checkAndUpdate(hashGitStatusForDeferredCheck(&liveStatus))
+			}
+		}
+		if !changed && len(nestedRel) > 0 {
+			merged := workspace.GitStatus{}
+			for _, rel := range nestedRel {
+				if deferredCtx.Err() != nil {
+					return
+				}
+				sub, err := tree.root.GitRootFolder(rel)
+				if err != nil {
+					continue
+				}
+				st, err := sub.GitStatus(gitCtx)
+				if err != nil {
+					continue
+				}
+				prefix := strings.TrimSuffix(filepath.ToSlash(rel), "/") + "/"
+				for _, ch := range st.Changes {
+					p := ch
+					p.Path = prefix + strings.TrimPrefix(ch.Path, "/")
+					if p.Original != "" {
+						p.Original = prefix + strings.TrimPrefix(p.Original, "/")
+					}
+					merged.Changes = append(merged.Changes, p)
+				}
+				for _, ig := range st.Ignored {
+					merged.Ignored = append(merged.Ignored, prefix+strings.TrimPrefix(ig, "/"))
+				}
+			}
+			var liveNested *workspace.GitStatus
+			if len(merged.Changes) > 0 || len(merged.Ignored) > 0 {
+				liveNested = &merged
+			}
+			if !gitStatusEqual(baselineNested, liveNested) {
+				changed = true
+			}
+		}
+		if !changed || deferredCtx.Err() != nil {
+			return
+		}
+		posted = true
+		w.cx.Post(func() {
+			defer cancel()
+			if deferredCtx.Err() != nil || w.project.Get() != tree || w.closing.Get() || w.confirming ||
+				!w.gitIntegrationEnabled() || tree.git.busy.Get() {
+				return
+			}
+			w.cx.Batch(func() {
+				tree.git.refresh.Update(func(n uint64) uint64 { return n + 1 })
+				tree.todo.invalidate()
+				if tree.javaHierarchy != nil {
+					tree.javaHierarchy.Invalidate()
+				}
+				if tree.springIndex != nil {
+					tree.springIndex.Invalidate()
+				}
+				if tree.javaHierarchy != nil || tree.springIndex != nil {
+					tree.invalidateJavaFileCache()
+				}
+				tree.refreshScopeContext()
+			})
 		})
 	}()
 }
