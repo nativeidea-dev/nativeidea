@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
@@ -422,34 +424,44 @@ var reValidJavaFQCN = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_
 // navigateToJavaClassOrMethod locates a Java/Kotlin class (and optional method line) off the engine goroutine
 // and opens it in the editor.
 func (w *workbench) navigateToJavaClassOrMethod(tree *projectTree, moduleDir, fqcn, methodName string) {
-	if tree == nil || tree.root == nil || strings.TrimSpace(fqcn) == "" {
+	if w.disposed || w.cx == nil || w.cx.Disposed() || tree == nil || tree.root == nil || strings.TrimSpace(fqcn) == "" {
 		return
 	}
-	cleanClass := strings.TrimSpace(fqcn)
-	if dollar := strings.IndexByte(cleanClass, '$'); dollar >= 0 {
-		cleanClass = cleanClass[:dollar]
-	}
-	if !isSafeJavaFQCN(cleanClass) {
+	rawClass := strings.TrimSpace(fqcn)
+	outerClass, _ := splitJavaTypeChain(rawClass)
+	if !isSafeJavaFQCN(outerClass) {
 		return
 	}
 	root := tree.root
 	rootPath := root.Path
-	ctx := tree.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	lookupCtx, cancel, req, beforeResolve := w.beginSourceNavigationLookup(tree)
+	cx := w.cx
+	posted := false
 
 	go func() {
-		rel, line := resolveJavaClassSourceFile(ctx, rootPath, moduleDir, cleanClass, methodName)
-		if rel == "" || ctx.Err() != nil {
+		defer func() {
+			if !posted {
+				cancel()
+			}
+		}()
+		if beforeResolve != nil {
+			beforeResolve(lookupCtx)
+		}
+		if lookupCtx.Err() != nil {
 			return
 		}
-		w.cx.Post(func() {
-			if tree.ctx != nil && tree.ctx.Err() != nil {
-				return
+		rel, line := resolveJavaClassSourceFile(lookupCtx, rootPath, moduleDir, rawClass, methodName)
+		if rel == "" || lookupCtx.Err() != nil {
+			return
+		}
+		posted = true
+		cx.Post(func() {
+			defer cancel()
+			if !w.disposed && w.cx != nil && !w.cx.Disposed() && w.request == req && w.project.Get() == tree &&
+				lookupCtx.Err() == nil && (tree.ctx == nil || tree.ctx.Err() == nil) {
+				pos := editor.Position{Line: max(0, line), Column: 0}
+				w.openEditor(root, rel, editorOpening{position: &pos})
 			}
-			pos := editor.Position{Line: max(0, line), Column: 0}
-			w.openEditor(root, rel, editorOpening{position: &pos})
 		})
 	}()
 }
@@ -462,8 +474,65 @@ func isSafeJavaFQCN(fqcn string) bool {
 }
 
 func resolveJavaClassSourceFile(ctx context.Context, rootPath, moduleDir, fqcn, methodName string) (string, int) {
-	if strings.TrimSpace(rootPath) == "" || !isSafeJavaFQCN(fqcn) {
+	return resolveJavaClassSourceFileWithOptions(ctx, rootPath, moduleDir, fqcn, methodName, "", true)
+}
+
+func isSafeSingleFileName(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") || strings.Contains(name, "..") {
+		return false
+	}
+	return true
+}
+
+func splitJavaTypeChain(fqcn string) (outerClass string, typeChain []string) {
+	trimmed := strings.TrimSpace(fqcn)
+	outerClass = trimmed
+	var nestedSuffix string
+	if dollar := strings.IndexByte(trimmed, '$'); dollar >= 0 {
+		outerClass = trimmed[:dollar]
+		nestedSuffix = trimmed[dollar+1:]
+	}
+	outerSimple := outerClass
+	if dot := strings.LastIndexByte(outerClass, '.'); dot >= 0 {
+		outerSimple = outerClass[dot+1:]
+	}
+	if outerSimple != "" {
+		typeChain = append(typeChain, outerSimple)
+	}
+	if nestedSuffix != "" && !strings.HasPrefix(nestedSuffix, "$") {
+		parts := strings.Split(nestedSuffix, "$")
+		for _, p := range parts {
+			if p == "" {
+				// Stop at synthetic double-dollar suffix (e.g. $$Lambda$14, $$SpringCGLIB$$0).
+				break
+			}
+			// Strip leading digits used by javac for anonymous/local classes ($1, $1LocalClass).
+			i := 0
+			for i < len(p) && p[i] >= '0' && p[i] <= '9' {
+				i++
+			}
+			p = p[i:]
+			if p == "" {
+				continue
+			}
+			typeChain = append(typeChain, p)
+		}
+	}
+	return outerClass, typeChain
+}
+
+func resolveJavaClassSourceFileWithHint(ctx context.Context, rootPath, moduleDir, fqcn, methodName, fileHint string) (string, int) {
+	return resolveJavaClassSourceFileWithOptions(ctx, rootPath, moduleDir, fqcn, methodName, fileHint, true)
+}
+
+func resolveJavaClassSourceFileWithOptions(ctx context.Context, rootPath, moduleDir, fqcn, methodName, fileHint string, needLine bool) (string, int) {
+	cleanClass, typeChain := splitJavaTypeChain(fqcn)
+	if strings.TrimSpace(rootPath) == "" || !isSafeJavaFQCN(cleanClass) || ctx.Err() != nil {
 		return "", 0
+	}
+	simpleName := ""
+	if len(typeChain) > 0 {
+		simpleName = typeChain[0]
 	}
 	cleanRoot := filepath.Clean(rootPath)
 	osRoot, err := os.OpenRoot(cleanRoot)
@@ -472,10 +541,25 @@ func resolveJavaClassSourceFile(ctx context.Context, rootPath, moduleDir, fqcn, 
 	}
 	defer osRoot.Close()
 
-	relBase := strings.ReplaceAll(fqcn, ".", "/")
-	simpleName := fqcn
-	if idx := strings.LastIndexByte(fqcn, '.'); idx >= 0 {
-		simpleName = fqcn[idx+1:]
+	relBase := strings.ReplaceAll(cleanClass, ".", "/")
+	pkgName := ""
+	pkgSlash := ""
+	if idx := strings.LastIndexByte(cleanClass, '.'); idx >= 0 {
+		pkgName = cleanClass[:idx]
+		pkgSlash = strings.ReplaceAll(pkgName, ".", "/")
+	}
+
+	hintBase := strings.TrimSpace(fileHint)
+	if !isSafeSingleFileName(hintBase) {
+		hintBase = ""
+	}
+	pkgHintRel := ""
+	if hintBase != "" {
+		if pkgSlash != "" {
+			pkgHintRel = pkgSlash + "/" + hintBase
+		} else {
+			pkgHintRel = hintBase
+		}
 	}
 
 	var relRoots []string
@@ -490,32 +574,80 @@ func resolveJavaClassSourceFile(ctx context.Context, rootPath, moduleDir, fqcn, 
 			relRoots = append(relRoots,
 				relModSlash+"/src/main/java",
 				relModSlash+"/src/main/kotlin",
+				relModSlash+"/src/test/java",
+				relModSlash+"/src/test/kotlin",
 			)
 		}
 	}
-	relRoots = append(relRoots, "src/main/java", "src/main/kotlin")
+	relRoots = append(relRoots,
+		"src/main/java",
+		"src/main/kotlin",
+		"src/test/java",
+		"src/test/kotlin",
+	)
+
+	isRegularInRoot := func(rel string) bool {
+		if rel == "" {
+			return false
+		}
+		info, sErr := osRoot.Lstat(rel)
+		return sErr == nil && info.Mode().IsRegular()
+	}
 
 	var foundRel string
-	for _, sr := range relRoots {
-		for _, ext := range []string{".java", ".kt"} {
-			candRel := sr + "/" + relBase + ext
-			if info, sErr := osRoot.Lstat(candRel); sErr == nil && !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+	// 1. Prefer package + explicit source filename hint (handles Kotlin MainKt -> Main.kt and non-public top-level classes).
+	if pkgHintRel != "" {
+		for _, sr := range relRoots {
+			candRel := sr + "/" + pkgHintRel
+			if isRegularInRoot(candRel) {
 				foundRel = candRel
 				break
 			}
 		}
-		if foundRel != "" {
-			break
+		if foundRel == "" && isRegularInRoot(pkgHintRel) {
+			foundRel = pkgHintRel
 		}
 	}
 
+	// 2. Try standard FQCN path across main and test Java/Kotlin source roots.
 	if foundRel == "" {
-		// Bounded fallback walk via osRoot.FS() so symlinks cannot escape projectRoot.
+		for _, sr := range relRoots {
+			for _, ext := range []string{".java", ".kt"} {
+				candRel := sr + "/" + relBase + ext
+				if isRegularInRoot(candRel) {
+					foundRel = candRel
+					break
+				}
+			}
+			if foundRel != "" {
+				break
+			}
+		}
+	}
+	if foundRel == "" {
+		for _, ext := range []string{".java", ".kt"} {
+			if isRegularInRoot(relBase + ext) {
+				foundRel = relBase + ext
+				break
+			}
+		}
+	}
+
+	// 3. Bounded fallback walk via osRoot.FS() so symlinks cannot escape projectRoot.
+	//    Prefer exact package-path suffix matches (multi-module projects); accept basename-only
+	//    matches only when the file's package declaration matches pkgName (or default package).
+	if foundRel == "" {
 		javaTarget := simpleName + ".java"
 		ktTarget := simpleName + ".kt"
+		javaSuffix := relBase + ".java"
+		ktSuffix := relBase + ".kt"
+		var fallbackRel string
 		visited := 0
 		_ = fs.WalkDir(osRoot.FS(), ".", func(p string, d fs.DirEntry, wErr error) error {
-			if wErr != nil || ctx.Err() != nil {
+			if ctx.Err() != nil {
+				return fs.SkipAll
+			}
+			if wErr != nil {
 				return fs.SkipDir
 			}
 			visited++
@@ -535,23 +667,88 @@ func resolveJavaClassSourceFile(ctx context.Context, rootPath, moduleDir, fqcn, 
 				}
 				return nil
 			}
-			name := d.Name()
-			if name == javaTarget || name == ktTarget {
-				foundRel = p
-				return fs.SkipAll
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			if pkgHintRel != "" && (p == pkgHintRel || strings.HasSuffix(p, "/"+pkgHintRel)) {
+				if isRegularInRoot(p) {
+					foundRel = p
+					return fs.SkipAll
+				}
+				return nil
+			}
+			if p == javaSuffix || strings.HasSuffix(p, "/"+javaSuffix) || p == ktSuffix || strings.HasSuffix(p, "/"+ktSuffix) {
+				if isRegularInRoot(p) {
+					foundRel = p
+					return fs.SkipAll
+				}
+				return nil
+			}
+			if fallbackRel == "" {
+				name := d.Name()
+				if (hintBase != "" && name == hintBase) || name == javaTarget || name == ktTarget {
+					if isRegularInRoot(p) && (pkgName == "" || fileMatchesJavaPackage(osRoot, p, pkgName)) {
+						fallbackRel = p
+					}
+				}
 			}
 			return nil
 		})
+		if foundRel == "" {
+			foundRel = fallbackRel
+		}
 	}
-	if foundRel == "" {
+	if foundRel == "" || ctx.Err() != nil {
 		return "", 0
 	}
-	line := findMethodOrClassLineInRoot(osRoot, foundRel, simpleName, methodName)
+	if !needLine {
+		return foundRel, 0
+	}
+	line := findMethodOrClassLineInRoot(osRoot, foundRel, typeChain, methodName)
 	return foundRel, line
 }
 
-func findMethodOrClassLineInRoot(osRoot *os.Root, relPath, simpleClass, methodName string) int {
+var reJavaPackageDecl = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z_$][A-Za-z0-9_$.]*)\s*;?`)
+
+func openRegularFileInRoot(osRoot *os.Root, relPath string) (*os.File, error) {
+	entry, err := osRoot.Lstat(relPath)
+	if err != nil {
+		return nil, err
+	}
+	if !entry.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
 	f, err := osRoot.Open(relPath)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(entry, info) {
+		_ = f.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, os.ErrInvalid
+	}
+	return f, nil
+}
+
+func fileMatchesJavaPackage(osRoot *os.Root, relPath, wantPkg string) bool {
+	f, err := openRegularFileInRoot(osRoot, relPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return false
+	}
+	m := reJavaPackageDecl.FindSubmatch(raw)
+	return len(m) >= 2 && string(m[1]) == wantPkg
+}
+
+func findMethodOrClassLineInRoot(osRoot *os.Root, relPath string, typeChain []string, methodName string) int {
+	f, err := openRegularFileInRoot(osRoot, relPath)
 	if err != nil {
 		return 0
 	}
@@ -560,23 +757,566 @@ func findMethodOrClassLineInRoot(osRoot *os.Root, relPath, simpleClass, methodNa
 	if err != nil {
 		return 0
 	}
-	lines := strings.Split(string(raw), "\n")
-	if strings.TrimSpace(methodName) != "" {
-		reMethod := regexp.MustCompile(`\b` + regexp.QuoteMeta(strings.TrimSpace(methodName)) + `\s*\(`)
-		for i, l := range lines {
-			trimmed := strings.TrimSpace(l)
-			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "import ") {
+	return findMethodOrClassLineInSource(string(raw), typeChain, methodName)
+}
+
+type javaTokKind uint8
+
+const (
+	jTokIdent javaTokKind = iota
+	jTokAt
+	jTokLBrace
+	jTokRBrace
+	jTokLParen
+	jTokRParen
+	jTokLBracket
+	jTokRBracket
+	jTokLAngle
+	jTokRAngle
+	jTokSemi
+	jTokEq
+	jTokDot
+	jTokColon
+	jTokComma
+	jTokOther
+)
+
+type javaTok struct {
+	kind javaTokKind
+	text string
+	line int
+}
+
+type javaTypeScope struct {
+	chain     []string
+	declLine  int
+	bodyDepth int
+	startTok  int // index of opening '{', or -1 if bodyless
+	endTok    int // index of closing '}', or len(toks) if unclosed
+}
+
+func tokenizeJavaLikeSource(content string) []javaTok {
+	var toks []javaTok
+	n := len(content)
+	line := 0
+	for i := 0; i < n; {
+		c := content[i]
+		if c == '\n' {
+			line++
+			i++
+			continue
+		}
+		if c == ' ' || c == '\t' || c == '\r' || c == '\f' {
+			i++
+			continue
+		}
+		// Single-line comment // ...
+		if c == '/' && i+1 < n && content[i+1] == '/' {
+			i += 2
+			for i < n && content[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		// Block comment /* ... */
+		if c == '/' && i+1 < n && content[i+1] == '*' {
+			i += 2
+			for i < n {
+				if content[i] == '\n' {
+					line++
+					i++
+					continue
+				}
+				if content[i] == '*' && i+1 < n && content[i+1] == '/' {
+					i += 2
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Triple-quoted text block (Java 15+ / Kotlin) or double-quoted string literal
+		if c == '"' {
+			if i+2 < n && content[i+1] == '"' && content[i+2] == '"' {
+				i += 3
+				for i < n {
+					if content[i] == '\n' {
+						line++
+						i++
+						continue
+					}
+					if content[i] == '\\' && i+1 < n {
+						if content[i+1] == '\n' {
+							line++
+						}
+						i += 2
+						continue
+					}
+					if content[i] == '"' && i+2 < n && content[i+1] == '"' && content[i+2] == '"' {
+						// Consume any extra leading quote before closing """ (e.g. """foo"""").
+						for i+3 < n && content[i+3] == '"' {
+							i++
+						}
+						i += 3
+						break
+					}
+					i++
+				}
 				continue
 			}
-			if reMethod.MatchString(l) {
-				return i
+			i++
+			for i < n {
+				if content[i] == '\\' && i+1 < n {
+					if content[i+1] == '\n' {
+						line++
+					}
+					i += 2
+					continue
+				}
+				if content[i] == '"' {
+					i++
+					break
+				}
+				if content[i] == '\n' {
+					line++
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Character literal
+		if c == '\'' {
+			i++
+			for i < n {
+				if content[i] == '\\' && i+1 < n {
+					if content[i+1] == '\n' {
+						line++
+					}
+					i += 2
+					continue
+				}
+				if content[i] == '\'' {
+					i++
+					break
+				}
+				if content[i] == '\n' {
+					line++
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Identifier or keyword
+		if isJavaIdentStartByte(c) || (c >= utf8.RuneSelf && isJavaIdentStartRune(content[i:])) {
+			start := i
+			for i < n {
+				b := content[i]
+				if isJavaIdentPartByte(b) {
+					i++
+					continue
+				}
+				if b >= utf8.RuneSelf {
+					r, size := utf8.DecodeRuneInString(content[i:])
+					if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$' {
+						i += size
+						continue
+					}
+				}
+				break
+			}
+			toks = append(toks, javaTok{kind: jTokIdent, text: content[start:i], line: line})
+			continue
+		}
+		// Punctuation
+		switch c {
+		case '@':
+			toks = append(toks, javaTok{kind: jTokAt, text: "@", line: line})
+		case '{':
+			toks = append(toks, javaTok{kind: jTokLBrace, text: "{", line: line})
+		case '}':
+			toks = append(toks, javaTok{kind: jTokRBrace, text: "}", line: line})
+		case '(':
+			toks = append(toks, javaTok{kind: jTokLParen, text: "(", line: line})
+		case ')':
+			toks = append(toks, javaTok{kind: jTokRParen, text: ")", line: line})
+		case '[':
+			toks = append(toks, javaTok{kind: jTokLBracket, text: "[", line: line})
+		case ']':
+			toks = append(toks, javaTok{kind: jTokRBracket, text: "]", line: line})
+		case '<':
+			toks = append(toks, javaTok{kind: jTokLAngle, text: "<", line: line})
+		case '>':
+			toks = append(toks, javaTok{kind: jTokRAngle, text: ">", line: line})
+		case ';':
+			toks = append(toks, javaTok{kind: jTokSemi, text: ";", line: line})
+		case '=':
+			toks = append(toks, javaTok{kind: jTokEq, text: "=", line: line})
+		case '.':
+			toks = append(toks, javaTok{kind: jTokDot, text: ".", line: line})
+		case ':':
+			toks = append(toks, javaTok{kind: jTokColon, text: ":", line: line})
+		case ',':
+			toks = append(toks, javaTok{kind: jTokComma, text: ",", line: line})
+		default:
+			toks = append(toks, javaTok{kind: jTokOther, text: content[i : i+1], line: line})
+		}
+		i++
+	}
+	return toks
+}
+
+func isJavaIdentStartByte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_' || b == '$'
+}
+
+func isJavaIdentPartByte(b byte) bool {
+	return isJavaIdentStartByte(b) || (b >= '0' && b <= '9')
+}
+
+func isJavaIdentStartRune(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsLetter(r) || r == '_' || r == '$'
+}
+
+func isJavaTypeDeclKeyword(word string) bool {
+	switch word {
+	case "class", "interface", "enum", "record", "object":
+		return true
+	}
+	return false
+}
+
+func isJavaNonTypeNameKeyword(word string) bool {
+	switch word {
+	case "class", "interface", "enum", "record", "object", "extends", "implements", "permits", "throws", "new", "return", "throw", "if", "else", "for", "while", "switch", "case", "try", "catch", "finally", "fun", "val", "var":
+		return true
+	}
+	return false
+}
+
+func isJavaNonReturnTypeKeyword(word string) bool {
+	switch word {
+	case "return", "throw", "new", "else", "case", "yield", "assert",
+		"class", "interface", "enum", "record", "object",
+		"extends", "implements", "permits", "throws", "package", "import",
+		"if", "for", "while", "switch", "catch", "try", "finally", "do", "synchronized":
+		return true
+	}
+	return false
+}
+
+func parseJavaTypeScopes(toks []javaTok) []javaTypeScope {
+	type pendingType struct {
+		keyword    string
+		name       string
+		declLine   int
+		parenDepth int
+	}
+	var scopes []javaTypeScope
+	var stack []int // indices into scopes
+	var pending *pendingType
+	braceDepth := 0
+
+	currentChain := func() []string {
+		if len(stack) == 0 {
+			return nil
+		}
+		return scopes[stack[len(stack)-1]].chain
+	}
+
+	finalizeBodyless := func() {
+		if pending == nil {
+			return
+		}
+		// Only Kotlin class/interface/object declarations can omit a `{}` body;
+		// Java record/enum always require `{}`.
+		if pending.keyword == "class" || pending.keyword == "interface" || pending.keyword == "object" {
+			chain := append(slices.Clone(currentChain()), pending.name)
+			scopes = append(scopes, javaTypeScope{
+				chain:     chain,
+				declLine:  pending.declLine,
+				bodyDepth: braceDepth + 1,
+				startTok:  -1,
+				endTok:    -1,
+			})
+		}
+		pending = nil
+	}
+
+	for i := 0; i < len(toks); i++ {
+		tok := toks[i]
+		if pending != nil {
+			switch tok.kind {
+			case jTokLParen:
+				pending.parenDepth++
+				continue
+			case jTokRParen:
+				if pending.parenDepth > 0 {
+					pending.parenDepth--
+				}
+				continue
+			case jTokLBrace:
+				if pending.parenDepth == 0 {
+					braceDepth++
+					chain := append(slices.Clone(currentChain()), pending.name)
+					scopes = append(scopes, javaTypeScope{
+						chain:     chain,
+						declLine:  pending.declLine,
+						bodyDepth: braceDepth,
+						startTok:  i,
+						endTok:    len(toks),
+					})
+					stack = append(stack, len(scopes)-1)
+					pending = nil
+					continue
+				}
+			case jTokEq, jTokSemi:
+				if pending.parenDepth == 0 {
+					// Not a type declaration header (e.g. `record x = ...;` or `record x;`).
+					pending = nil
+				}
+				continue
+			case jTokRBrace:
+				if pending.parenDepth == 0 {
+					finalizeBodyless()
+					// Fall through to process '}'
+				} else {
+					continue
+				}
+			case jTokIdent:
+				if pending.parenDepth == 0 && (isJavaTypeDeclKeyword(tok.text) || tok.text == "fun") {
+					finalizeBodyless()
+					// Fall through to process new keyword
+				} else {
+					continue
+				}
+			default:
+				continue
+			}
+		}
+
+		switch tok.kind {
+		case jTokLBrace:
+			braceDepth++
+		case jTokRBrace:
+			if braceDepth > 0 {
+				braceDepth--
+			}
+			for len(stack) > 0 && braceDepth < scopes[stack[len(stack)-1]].bodyDepth {
+				top := stack[len(stack)-1]
+				scopes[top].endTok = i
+				stack = stack[:len(stack)-1]
+			}
+		case jTokIdent:
+			if !isJavaTypeDeclKeyword(tok.text) {
+				continue
+			}
+			// Reject class literals like `Foo.class` or member access like `obj.record`.
+			if i > 0 && toks[i-1].kind == jTokDot {
+				continue
+			}
+			if i+1 >= len(toks) || toks[i+1].kind != jTokIdent || isJavaNonTypeNameKeyword(toks[i+1].text) {
+				continue
+			}
+			declLine := tok.line
+			if tok.text == "interface" && i > 0 && toks[i-1].kind == jTokAt {
+				declLine = toks[i-1].line
+			}
+			pending = &pendingType{
+				keyword:  tok.text,
+				name:     toks[i+1].text,
+				declLine: declLine,
+			}
+			i++ // skip the type name token
+		}
+	}
+	finalizeBodyless()
+	return scopes
+}
+
+func findMethodDeclInTokenRange(toks []javaTok, startTok, endTok, targetDepth int, methodName string) (int, bool) {
+	if startTok < 0 || startTok >= endTok || endTok > len(toks) {
+		return 0, false
+	}
+	depth := targetDepth
+	parenDepth := 0
+	seenEqAtTop := false
+	seenFunAtTop := false
+
+	for i := startTok; i < endTok; i++ {
+		tok := toks[i]
+		switch tok.kind {
+		case jTokLBrace:
+			depth++
+			continue
+		case jTokRBrace:
+			if depth > 0 {
+				depth--
+			}
+			if depth == targetDepth && parenDepth == 0 {
+				seenEqAtTop = false
+				seenFunAtTop = false
+			}
+			continue
+		case jTokLParen:
+			if depth == targetDepth {
+				parenDepth++
+			}
+			continue
+		case jTokRParen:
+			if depth == targetDepth && parenDepth > 0 {
+				parenDepth--
+			}
+			continue
+		case jTokSemi:
+			if depth == targetDepth && parenDepth == 0 {
+				seenEqAtTop = false
+				seenFunAtTop = false
+			}
+			continue
+		case jTokEq:
+			if depth == targetDepth && parenDepth == 0 {
+				seenEqAtTop = true
+			}
+			continue
+		}
+
+		if depth != targetDepth || parenDepth != 0 {
+			continue
+		}
+		if tok.kind == jTokIdent && tok.text == "fun" {
+			seenFunAtTop = true
+			seenEqAtTop = false
+			continue
+		}
+		if tok.kind != jTokIdent || tok.text != methodName {
+			continue
+		}
+		if i+1 >= endTok || toks[i+1].kind != jTokLParen {
+			continue
+		}
+		if seenEqAtTop {
+			continue
+		}
+		// Verify preceding token matches a method/function declaration header (not a call).
+		if i == startTok {
+			continue
+		}
+		prev := toks[i-1]
+		if seenFunAtTop {
+			if !((prev.kind == jTokIdent && prev.text == "fun") || prev.kind == jTokRAngle || prev.kind == jTokDot) {
+				continue
+			}
+		} else {
+			switch prev.kind {
+			case jTokIdent:
+				if isJavaNonReturnTypeKeyword(prev.text) {
+					continue
+				}
+			case jTokRAngle, jTokRBracket:
+				// Generic return type (List<T> m()) or array return type (byte[] m()).
+			default:
+				continue
+			}
+		}
+
+		// Locate matching closing ')' for parameter list.
+		pDepth := 0
+		closeIdx := -1
+		for j := i + 1; j < endTok; j++ {
+			if toks[j].kind == jTokLParen {
+				pDepth++
+			} else if toks[j].kind == jTokRParen {
+				pDepth--
+				if pDepth == 0 {
+					closeIdx = j
+					break
+				}
+			}
+		}
+		if closeIdx < 0 {
+			continue
+		}
+
+		// Inspect tokens after ')' to confirm a declaration (`{`, `;`, `throws`, `default`, or Kotlin `:`/`=`).
+		k := closeIdx + 1
+		// Skip optional legacy C-style array brackets after parameters (e.g. `int foo()[] {`).
+		for k+1 < endTok && toks[k].kind == jTokLBracket && toks[k+1].kind == jTokRBracket {
+			k += 2
+		}
+		if seenFunAtTop {
+			if k < endTok && toks[k].kind == jTokColon {
+				k++
+				// Skip Kotlin return type tokens until `{`, `=`, `;`, or next line.
+				angle := 0
+				for k < endTok {
+					if angle == 0 && (toks[k].kind == jTokLBrace || toks[k].kind == jTokEq || toks[k].kind == jTokSemi) {
+						break
+					}
+					if toks[k].kind == jTokLAngle {
+						angle++
+					} else if toks[k].kind == jTokRAngle && angle > 0 {
+						angle--
+					}
+					k++
+				}
+			}
+			if k >= endTok || toks[k].kind == jTokLBrace || toks[k].kind == jTokEq || toks[k].kind == jTokSemi || toks[k].kind == jTokRBrace {
+				return tok.line, true
+			}
+			continue
+		}
+
+		if k < endTok && toks[k].kind == jTokIdent && toks[k].text == "throws" {
+			k++
+			for k < endTok && (toks[k].kind == jTokIdent || toks[k].kind == jTokDot || toks[k].kind == jTokComma) {
+				k++
+			}
+		}
+		if k < endTok && (toks[k].kind == jTokLBrace || toks[k].kind == jTokSemi || (toks[k].kind == jTokIdent && toks[k].text == "default")) {
+			return tok.line, true
+		}
+	}
+	return 0, false
+}
+
+func findMethodOrClassLineInSource(content string, typeChain []string, methodName string) int {
+	toks := tokenizeJavaLikeSource(content)
+	scopes := parseJavaTypeScopes(toks)
+	trimmedMethod := strings.TrimSpace(methodName)
+	wantMethod := trimmedMethod != "" && trimmedMethod != "<init>" && trimmedMethod != "<clinit>"
+
+	// 1. Exact full type-chain match (e.g. ["Outer", "B", "OopsException"]).
+	if len(typeChain) > 0 {
+		for _, sc := range scopes {
+			if slices.Equal(sc.chain, typeChain) {
+				if wantMethod && sc.startTok >= 0 && sc.startTok+1 < sc.endTok {
+					if ln, ok := findMethodDeclInTokenRange(toks, sc.startTok+1, sc.endTok, sc.bodyDepth, trimmedMethod); ok {
+						return ln
+					}
+				}
+				return sc.declLine
+			}
+		}
+		// 2. Longest enclosing type prefix fallback (e.g. Outer$Missing -> Outer, Outer$B$Missing -> Outer$B).
+		for prefixLen := len(typeChain) - 1; prefixLen >= 1; prefixLen-- {
+			prefix := typeChain[:prefixLen]
+			for _, sc := range scopes {
+				if slices.Equal(sc.chain, prefix) {
+					return sc.declLine
+				}
 			}
 		}
 	}
-	reClass := regexp.MustCompile(`\b(?:class|interface|record|enum)\s+` + regexp.QuoteMeta(simpleClass) + `\b`)
-	for i, l := range lines {
-		if reClass.MatchString(l) {
-			return i
+
+	// 3. Top-level function fallback (e.g. Kotlin file facade MainKt -> top-level `fun main()`).
+	if wantMethod {
+		if ln, ok := findMethodDeclInTokenRange(toks, 0, len(toks), 0, trimmedMethod); ok {
+			return ln
 		}
 	}
 	return 0

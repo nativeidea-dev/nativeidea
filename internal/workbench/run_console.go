@@ -821,16 +821,28 @@ func (w *workbench) executionConsoleWithNav(cx *core.Scope, pane, outputID strin
 	lines := core.NewMemoFunc(cx, func() []consoleOutputLine { return consoleOutputLines(currentOutput()) }, nil)
 	linkLines := core.NewMemoFunc(cx, func() []int {
 		cur := lines.Get()
-		var indices []int
+		var frameIndices []int
+		var allIndices []int
 		for i, line := range cur {
 			if lineStream(line) == workspace.GoSystem {
 				continue
 			}
-			if len(workspace.ParseConsoleSourceLinks(line.text)) > 0 {
-				indices = append(indices, i)
+			parsed := workspace.ParseConsoleSourceLinks(line.text)
+			if len(parsed) == 0 {
+				continue
+			}
+			allIndices = append(allIndices, i)
+			for _, link := range parsed {
+				if link.Path != "" || link.MethodName != "" {
+					frameIndices = append(frameIndices, i)
+					break
+				}
 			}
 		}
-		return indices
+		if len(frameIndices) > 0 {
+			return frameIndices
+		}
+		return allIndices
 	}, slices.Equal)
 	activeLink := session.activeLinkIndex
 	if activeLink == nil {

@@ -19,8 +19,36 @@ import (
 
 const (
 	maxDecompileOutputBytes = 2 << 20
-	maxJarEntryReadBytes    = 4 << 20
+	// MaxJarEntryReadBytes is the hard uncompressed size limit (4 MiB) for reading JAR/ZIP entries.
+	MaxJarEntryReadBytes = 4 << 20
+	maxJarEntryReadBytes = MaxJarEntryReadBytes
 )
+
+// ErrJarEntryTooLarge is returned when a JAR/ZIP entry exceeds MaxJarEntryReadBytes.
+var ErrJarEntryTooLarge = errors.New("jar entry exceeds maximum allowed size")
+
+// IsSafeJarEntryName validates that rawName is a strict relative forward-slash ZIP entry path.
+// It rejects leading '/', Windows drive prefixes (e.g. "C:/..."), backslashes, NUL bytes,
+// jar separator sequences ("!/"), empty segments, "." and ".." segments.
+func IsSafeJarEntryName(rawName string) bool {
+	if rawName == "" ||
+		strings.HasPrefix(rawName, "/") ||
+		strings.Contains(rawName, "!/") ||
+		strings.ContainsRune(rawName, '\x00') ||
+		strings.ContainsRune(rawName, '\\') {
+		return false
+	}
+	if len(rawName) >= 2 && rawName[1] == ':' &&
+		((rawName[0] >= 'A' && rawName[0] <= 'Z') || (rawName[0] >= 'a' && rawName[0] <= 'z')) {
+		return false
+	}
+	for _, seg := range strings.Split(rawName, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
 
 // DecompileJavaClass produces a read-only decompiled representation of a compiled .class file.
 // When trusted is true and a JDK with `javap` is available, it runs `javap -c -p <classPath>`.
@@ -333,14 +361,13 @@ func ListJarEntries(jarPath string, limit int) ([]string, error) {
 	}
 	var out []string
 	for _, f := range r.File {
-		if f.FileInfo().IsDir() {
+		if f.FileInfo().IsDir() || !IsSafeJarEntryName(f.Name) {
 			continue
 		}
-		name := strings.TrimPrefix(filepath.ToSlash(f.Name), "/")
-		if strings.HasPrefix(name, "META-INF/") {
+		if strings.HasPrefix(f.Name, "META-INF/") {
 			continue
 		}
-		out = append(out, name)
+		out = append(out, f.Name)
 		if len(out) >= limit {
 			break
 		}
@@ -349,24 +376,40 @@ func ListJarEntries(jarPath string, limit int) ([]string, error) {
 	return out, nil
 }
 
-// ReadJarEntry reads a single entry from a .jar archive bounded to maxJarEntryReadBytes.
+// ReadJarEntry reads a single validated relative entry from a .jar/.zip archive.
+// Entries exceeding MaxJarEntryReadBytes (4 MiB) return ErrJarEntryTooLarge.
 func ReadJarEntry(jarPath, entryName string) ([]byte, error) {
+	if !IsSafeJarEntryName(entryName) {
+		return nil, fmt.Errorf("invalid jar entry path %q", entryName)
+	}
 	r, err := zip.OpenReader(jarPath)
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
-	want := strings.TrimPrefix(filepath.ToSlash(entryName), "/")
 	for _, f := range r.File {
-		if strings.TrimPrefix(filepath.ToSlash(f.Name), "/") != want {
+		if f.FileInfo().IsDir() || !IsSafeJarEntryName(f.Name) {
 			continue
+		}
+		if f.Name != entryName {
+			continue
+		}
+		if f.UncompressedSize64 > maxJarEntryReadBytes {
+			return nil, fmt.Errorf("%w: %s (%d bytes > %d)", ErrJarEntryTooLarge, entryName, f.UncompressedSize64, maxJarEntryReadBytes)
 		}
 		rc, openErr := f.Open()
 		if openErr != nil {
 			return nil, openErr
 		}
-		defer rc.Close()
-		return io.ReadAll(io.LimitReader(rc, maxJarEntryReadBytes))
+		data, readErr := io.ReadAll(io.LimitReader(rc, maxJarEntryReadBytes+1))
+		_ = rc.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if len(data) > maxJarEntryReadBytes {
+			return nil, fmt.Errorf("%w: %s (> %d bytes)", ErrJarEntryTooLarge, entryName, maxJarEntryReadBytes)
+		}
+		return data, nil
 	}
 	return nil, os.ErrNotExist
 }

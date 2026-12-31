@@ -159,6 +159,8 @@ type workbench struct {
 	auxiliaryEditor                  bool
 	disposed                         bool
 	disposedAtomic                   atomic.Bool
+	consoleLinkCancel                context.CancelFunc
+	consoleLinkBeforeResolve         func(context.Context) // test hook for deterministic async cancellation/race tests
 	active                           *core.Memo[*buffer]
 	tabs                             *core.Memo[[]*buffer]
 	group                            *core.Signal[*editorGroup]
