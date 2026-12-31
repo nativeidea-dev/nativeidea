@@ -422,12 +422,12 @@ func resolveExternalLibraryPathInRoots(roots []string, path string) (string, str
 }
 
 func (t *projectTree) pythonExternalLibraryNode(tr locales.Messages, open map[string]bool) (base.TreeItem, bool) {
-	py := t.pythonSDK.Get()
-	if !py.Valid || py.Path == "" {
-		return base.TreeItem{}, false
-	}
 	hasPythonOverride := t.w.pythonProjectPreferences.Get()[t.root.Path].InterpreterPath != ""
 	if !hasPythonOverride && !t.isPythonProject() {
+		return base.TreeItem{}, false
+	}
+	py := t.pythonSDK.Get()
+	if !py.Valid || py.Path == "" {
 		return base.TreeItem{}, false
 	}
 	ver := py.Version
@@ -466,6 +466,9 @@ func (t *projectTree) pythonExternalLibraryNode(tr locales.Messages, open map[st
 }
 
 func (t *projectTree) externalDirChildren(dirPath string, open map[string]bool, tr locales.Messages) []base.TreeItem {
+	if t.externalDirsRev != nil {
+		t.externalDirsRev.Get()
+	}
 	hint := base.TreeItem{ID: "\x00ext:" + dirPath, Disabled: true}
 	dir := t.externalDirs[dirPath]
 	if !open[dirPath] || dir == nil {
@@ -506,6 +509,14 @@ func (t *projectTree) externalDirChildren(dirPath string, open map[string]bool, 
 }
 
 func (t *projectTree) readExternalDir(dirPath string) {
+	t.readExternalDirWithRevision(dirPath, true)
+}
+
+func (t *projectTree) readExternalDirQuiet(dirPath string) {
+	t.readExternalDirWithRevision(dirPath, false)
+}
+
+func (t *projectTree) readExternalDirWithRevision(dirPath string, bumpTreeRevision bool) {
 	clean := filepath.Clean(dirPath)
 	if t.externalLibraryRootFor(clean) == "" {
 		return
@@ -531,7 +542,12 @@ func (t *projectTree) readExternalDir(dirPath string) {
 				t.externalDirs = make(map[string]*workspace.Folder)
 			}
 			t.externalDirs[clean] = dir
-			t.revision.Update(func(n int) int { return n + 1 })
+			if t.externalDirsRev != nil {
+				t.externalDirsRev.Update(func(n uint64) uint64 { return n + 1 })
+			}
+			if bumpTreeRevision {
+				t.revision.Update(func(n int) int { return n + 1 })
+			}
 		})
 	}()
 }

@@ -270,6 +270,7 @@ type workbench struct {
 	pythonConsole                    *core.Persisted[pythonConsoleSettings]
 	pythonRevision                   *core.Signal[uint64]
 	pythonDiscovery                  func(root string, inventory []workspace.PythonInterpreterEntry) workspace.PythonDiscoveryOptions
+	pythonProbe                      func(ctx context.Context, path string, trusted bool) (workspace.PythonInterpreter, error)
 	syncOnFocus                      *core.Persisted[bool]
 	fileSavePreferences              *core.Persisted[fileSavePreferences]
 	historyLimit                     *core.Persisted[workspace.LocalHistoryLimit]
