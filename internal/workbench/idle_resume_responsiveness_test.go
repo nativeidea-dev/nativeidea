@@ -1003,6 +1003,21 @@ func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
 
 	app.WaitFor("id:folder-entries >> text:main.py", uiWait)
 
+	// Wait helper that keeps pumping NSGo headless Post callbacks via Settle()
+	// so waiting on async probe channels can never deadlock with pending Posts.
+	waitCh := func(ch <-chan struct{}) {
+		t.Helper()
+		app.WaitUntil(uiWait, func() bool {
+			app.Settle()
+			select {
+			case <-ch:
+				return true
+			default:
+				return false
+			}
+		})
+	}
+
 	// Wait for static SDK discovery to populate tree.pythonSDK and start live probe 1.
 	app.WaitUntil(uiWait, func() bool {
 		ready := false
@@ -1014,11 +1029,7 @@ func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
 		})
 		return ready
 	})
-	select {
-	case <-probe1Started:
-	case <-time.After(uiWait):
-		t.Fatal("timed out waiting for initial live python probe to start")
-	}
+	waitCh(probe1Started)
 
 	// Static discovery must not have bumped tree.revision.
 	postSyncTest(app, func() {
@@ -1053,7 +1064,7 @@ func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
 		expandedBefore = slices.Clone(tree.expanded.GetUntracked())
 	})
 
-	// (a) + (b): Release live probe 1 -> updates displayed SDK version to 3.12.9 and adds Standard Library
+	// (a) + (b): Release live probe 1 -> updates displayed SDK version to 3.12.9 and adds stdlib
 	// while keeping tree.revision unchanged, keeping expanded site-packages/demo_pkg populated (no Loading...),
 	// and preserving non-Python externalDirs entries.
 	closeProbe1.Do(func() { close(releaseProbe1) })
@@ -1064,7 +1075,6 @@ func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
 	if app.Exists("id:folder-entries >> text:Loading") {
 		t.Fatal("expanded site-packages/demo_pkg regressed to Loading after live probe update")
 	}
-	var readDemoBefore uint64
 	postSyncTest(app, func() {
 		tree := w.project.Get()
 		if got := tree.revision.GetUntracked(); got != revBefore {
@@ -1079,12 +1089,101 @@ func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
 		if tree.externalDirs[nonPyDir] == nil {
 			t.Fatal("expected non-Python externalDirs entry to be preserved across live probe update")
 		}
+	})
+
+	// (d1) Same-interpreter ExtraPaths re-probe with expanded stdlib:
+	// Expand stdlib (showing os.py), then trigger an ExtraPaths change (which re-runs
+	// watchPythonSettings static + live phases for the SAME interpreter pyBin1). While the
+	// new live probe is still blocked, stdlib must NOT transiently drop from externalDirs
+	// or regress to Loading, and tree.revision must stay unchanged.
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		tree.expanded.Update(func(open []string) []string {
+			return append(slices.Clone(open), stdlib1+string(filepath.Separator))
+		})
+		tree.read(stdlib1)
+	})
+	app.WaitFor("id:folder-entries >> text:os.py", uiWait)
+
+	postSyncTest(app, func() {
+		revBefore = w.project.Get().revision.GetUntracked()
+	})
+	extraReprobeStarted := make(chan struct{}, 1)
+	releaseExtraReprobe := make(chan struct{})
+	var closeExtraReprobe sync.Once
+	t.Cleanup(func() { closeExtraReprobe.Do(func() { close(releaseExtraReprobe) }) })
+	extraReprobeDone := make(chan struct{})
+	var extraReprobeDoneOnce sync.Once
+	hookMu.Lock()
+	probeHandler = func(_ context.Context, path string, _ bool) (workspace.PythonInterpreter, error) {
+		select {
+		case extraReprobeStarted <- struct{}{}:
+		default:
+		}
+		<-releaseExtraReprobe
+		defer extraReprobeDoneOnce.Do(func() { close(extraReprobeDone) })
+		return workspace.PythonInterpreter{
+			ID:           path,
+			Path:         path,
+			Version:      "3.12.9",
+			Kind:         workspace.PythonKindVenv,
+			Valid:        true,
+			SitePackages: []string{sitePkg1},
+			StdlibPath:   stdlib1,
+		}, nil
+	}
+	hookMu.Unlock()
+
+	postSyncTest(app, func() {
+		_ = w.pythonProjectPreferences.Update(func(old map[string]pythonProjectPreferences) map[string]pythonProjectPreferences {
+			next := make(map[string]pythonProjectPreferences, len(old)+1)
+			for k, v := range old {
+				next[k] = v
+			}
+			p := next[dir]
+			p.ExtraPaths = []string{"extra_src"}
+			next[dir] = p
+			return next
+		})
+	})
+	waitCh(extraReprobeStarted)
+
+	// Even while the new live probe is in flight, stdlib/os.py and demo_pkg/util.py must stay populated (no Loading...).
+	app.Settle()
+	if app.Exists("id:folder-entries >> text:Loading") {
+		t.Fatal("same-interpreter ExtraPaths re-probe transiently dropped expanded stdlib to Loading")
+	}
+	app.WaitFor("id:folder-entries >> text:os.py", uiWait)
+	app.WaitFor("id:folder-entries >> text:util.py", uiWait)
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		if tree.externalDirs[stdlib1] == nil || tree.externalDirs[sitePkg1] == nil || tree.externalDirs[demoPkgDir] == nil {
+			t.Fatal("same-interpreter ExtraPaths re-probe cleared expanded externalDirs before live probe finished")
+		}
+		if got := tree.revision.GetUntracked(); got != revBefore {
+			t.Fatalf("same-interpreter ExtraPaths re-probe bumped tree.revision (%d -> %d)", revBefore, got)
+		}
+	})
+	closeExtraReprobe.Do(func() { close(releaseExtraReprobe) })
+	waitCh(extraReprobeDone)
+	postSyncTest(app, func() {})
+	app.Settle()
+	if app.Exists("id:folder-entries >> text:Loading") {
+		t.Fatal("expanded stdlib regressed to Loading after ExtraPaths live probe finished")
+	}
+
+	var readDemoBefore uint64
+	postSyncTest(app, func() {
+		tree := w.project.Get()
 		readDemoBefore = tree.reads[demoPkgDir]
+		if got := tree.revision.GetUntracked(); got != revBefore {
+			t.Fatalf("ExtraPaths live probe completion bumped tree.revision (%d -> %d)", revBefore, got)
+		}
 	})
 
 	// (b) + (c1): Switch to venv2 whose live probe fails -> static SDK (3.13.0) must be preserved,
-	// old venv1 externalDirs pruned & its in-flight read counter invalidated, non-Python externalDirs preserved,
-	// and tree.revision still unchanged.
+	// old venv1 externalDirs & expanded paths pruned, its in-flight read counter invalidated,
+	// non-Python externalDirs preserved, and tree.revision still unchanged.
 	probe2Done := make(chan struct{})
 	var probe2Once sync.Once
 	hookMu.Lock()
@@ -1098,11 +1197,7 @@ func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
 	postSyncTest(app, func() {
 		w.pythonRevision.Update(func(n uint64) uint64 { return n + 1 })
 	})
-	select {
-	case <-probe2Done:
-	case <-time.After(uiWait):
-		t.Fatal("timed out waiting for failing live probe 2")
-	}
+	waitCh(probe2Done)
 	app.WaitFor("id:folder-entries >> text:Python 3.13.0", uiWait)
 	app.Settle()
 
@@ -1112,17 +1207,76 @@ func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
 		if !sdk.Valid || sdk.Path != pyBin2 || sdk.Version != "3.13.0" || !slices.Equal(sdk.SitePackages, []string{sitePkg2}) {
 			t.Fatalf("live probe failure did not preserve static SDK: got %+v", sdk)
 		}
-		if tree.externalDirs[sitePkg1] != nil || tree.externalDirs[demoPkgDir] != nil {
+		if tree.externalDirs[sitePkg1] != nil || tree.externalDirs[demoPkgDir] != nil || tree.externalDirs[stdlib1] != nil {
 			t.Fatal("expected removed old Python SDK externalDirs entries to be pruned")
 		}
 		if tree.reads[demoPkgDir] <= readDemoBefore {
 			t.Fatalf("expected removed old Python SDK read generation to be invalidated (%d -> %d)", readDemoBefore, tree.reads[demoPkgDir])
+		}
+		expandedNow := tree.expanded.GetUntracked()
+		for _, stale := range []string{
+			sitePkg1 + string(filepath.Separator),
+			demoPkgDir + string(filepath.Separator),
+			stdlib1 + string(filepath.Separator),
+		} {
+			if slices.Contains(expandedNow, stale) {
+				t.Fatalf("expected removed Python SDK path %q to be pruned from tree.expanded, still present in %v", stale, expandedNow)
+			}
 		}
 		if tree.externalDirs[nonPyDir] == nil {
 			t.Fatal("expected non-Python externalDirs entry to remain preserved after switching Python SDK")
 		}
 		if got := tree.revision.GetUntracked(); got != revBefore {
 			t.Fatalf("switching Python SDK with failing probe bumped tree.revision (%d -> %d)", revBefore, got)
+		}
+	})
+
+	// (d2) venvA -> venvB -> venvA switch with expanded dir:
+	// Even if sitePkg1/demoPkgDir are already in tree.expanded when switching back to venvA
+	// (e.g. restored expansion state), applyPythonSDKUpdate quietly reloads them so the tree
+	// renders util.py and never gets stuck on Loading, without bumping tree.revision.
+	probeBackDone := make(chan struct{})
+	var probeBackOnce sync.Once
+	hookMu.Lock()
+	activeCustom = workspace.PythonInterpreterEntry{ID: pyBin1, Name: "Python 3.12.1", Path: pyBin1, Kind: workspace.PythonKindVenv, Version: "3.12.1"}
+	probeHandler = func(_ context.Context, path string, _ bool) (workspace.PythonInterpreter, error) {
+		defer probeBackOnce.Do(func() { close(probeBackDone) })
+		return workspace.PythonInterpreter{
+			ID:           path,
+			Path:         path,
+			Version:      "3.12.9",
+			Kind:         workspace.PythonKindVenv,
+			Valid:        true,
+			SitePackages: []string{sitePkg1},
+			StdlibPath:   stdlib1,
+		}, nil
+	}
+	hookMu.Unlock()
+
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		// Simulate restored/pre-existing expanded paths for venvA before switching back.
+		tree.expanded.Update(func(open []string) []string {
+			return append(slices.Clone(open),
+				sitePkg1+string(filepath.Separator),
+				demoPkgDir+string(filepath.Separator),
+			)
+		})
+		w.pythonRevision.Update(func(n uint64) uint64 { return n + 1 })
+	})
+	waitCh(probeBackDone)
+	app.WaitFor("id:folder-entries >> text:Python 3.12.9", uiWait)
+	app.WaitFor("id:folder-entries >> text:util.py", uiWait)
+	if app.Exists("id:folder-entries >> text:Loading") {
+		t.Fatal("venvA -> venvB -> venvA switch left expanded external directory stuck on Loading")
+	}
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		if tree.externalDirs[sitePkg1] == nil || tree.externalDirs[demoPkgDir] == nil {
+			t.Fatal("expected expanded venvA externalDirs to be quietly reloaded on switch back")
+		}
+		if got := tree.revision.GetUntracked(); got != revBefore {
+			t.Fatalf("venvA -> venvB -> venvA switch bumped tree.revision (%d -> %d)", revBefore, got)
 		}
 	})
 
@@ -1158,11 +1312,7 @@ func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
 	postSyncTest(app, func() {
 		w.pythonRevision.Update(func(n uint64) uint64 { return n + 1 })
 	})
-	select {
-	case <-staleStarted:
-	case <-time.After(uiWait):
-		t.Fatal("timed out waiting for stale probe to start")
-	}
+	waitCh(staleStarted)
 
 	// Trigger a newer SDK resolution while the stale probe is still blocked in flight.
 	hookMu.Lock()
@@ -1186,11 +1336,7 @@ func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
 
 	// Now allow the older stale probe to finish and verify its callback is discarded.
 	closeStale.Do(func() { close(releaseStale) })
-	select {
-	case <-staleDone:
-	case <-time.After(uiWait):
-		t.Fatal("timed out waiting for stale probe goroutine to exit")
-	}
+	waitCh(staleDone)
 	// Flush any posted UI callback from the stale probe goroutine.
 	postSyncTest(app, func() {})
 	app.Settle()

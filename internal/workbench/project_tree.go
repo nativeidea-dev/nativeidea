@@ -72,6 +72,7 @@ type projectTree struct {
 	pythonSDK          *core.Signal[workspace.PythonInterpreter]
 	pythonSDKRequest   uint64
 	externalDirs       map[string]*workspace.Folder
+	externalDirsRev    *core.Signal[uint64]
 	jarEntries         map[string][]string
 	dartService        *core.Signal[*dartSession]
 	dotnetModel        *core.Signal[workspace.DotnetWorkspaceModel]
@@ -350,17 +351,18 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		hierarchy:     newGoHierarchies(w.cx),
 		duplicates:    newProjectDuplicates(w.cx),
 		structure:     &structureState{}, writing: make(map[string]chan struct{}), goService: core.NewSignal(w.cx, (*goSession)(nil)),
-		goLastErr:    core.NewSignal(w.cx, ""),
-		goSessionGen: core.NewSignal(w.cx, uint64(0)),
-		goReadyGen:   core.NewSignal(w.cx, uint64(0)),
-		dartService:  core.NewSignal(w.cx, (*dartSession)(nil)),
-		dotnetModel:  core.NewSignalFunc(w.cx, workspace.DotnetWorkspaceModel{}, nil),
-		swiftModel:   core.NewSignalFunc(w.cx, workspace.SwiftWorkspaceModel{}, nil),
-		goSDKVersion: core.NewSignal(w.cx, strings.TrimPrefix(runtime.Version(), "go")),
-		pythonSDK:    core.NewSignalFunc(w.cx, workspace.PythonInterpreter{}, pythonInterpreterEqual),
-		externalDirs: make(map[string]*workspace.Folder),
-		jarEntries:   make(map[string][]string),
-		problems:     newGoProblems(w.cx), terminals: newProjectTerminal(w.cx), pythonConsole: newProjectPythonConsole(w.cx), plots: newProjectPlots(w.cx), jupyter: newProjectJupyter(w.cx), docks: w.newProjectDocks(),
+		goLastErr:       core.NewSignal(w.cx, ""),
+		goSessionGen:    core.NewSignal(w.cx, uint64(0)),
+		goReadyGen:      core.NewSignal(w.cx, uint64(0)),
+		dartService:     core.NewSignal(w.cx, (*dartSession)(nil)),
+		dotnetModel:     core.NewSignalFunc(w.cx, workspace.DotnetWorkspaceModel{}, nil),
+		swiftModel:      core.NewSignalFunc(w.cx, workspace.SwiftWorkspaceModel{}, nil),
+		goSDKVersion:    core.NewSignal(w.cx, strings.TrimPrefix(runtime.Version(), "go")),
+		pythonSDK:       core.NewSignalFunc(w.cx, workspace.PythonInterpreter{}, pythonInterpreterEqual),
+		externalDirs:    make(map[string]*workspace.Folder),
+		externalDirsRev: core.NewSignal(w.cx, uint64(0)),
+		jarEntries:      make(map[string][]string),
+		problems:        newGoProblems(w.cx), terminals: newProjectTerminal(w.cx), pythonConsole: newProjectPythonConsole(w.cx), plots: newProjectPlots(w.cx), jupyter: newProjectJupyter(w.cx), docks: w.newProjectDocks(),
 		executions: newProjectExecutions(w.cx), debug: newProjectDebug(w.cx), git: newProjectGit(w.cx, canonical, func() bool {
 			return w.commitPreferences.Get().enabled(root.Path, commitIncludeChanges)
 		}),

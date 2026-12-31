@@ -372,11 +372,50 @@ func pythonInterpreterLibraryRoots(py workspace.PythonInterpreter) []string {
 	return roots
 }
 
+func pathUnderCleanRoot(cleanRoot, cleanPath string) bool {
+	if cleanPath == cleanRoot {
+		return true
+	}
+	rel, err := filepath.Rel(cleanRoot, cleanPath)
+	return err == nil && filepath.IsLocal(rel) && rel != "."
+}
+
+func matchesAnyCleanRoot(cleanRoots []string, cleanPath string) bool {
+	for _, root := range cleanRoots {
+		if pathUnderCleanRoot(root, cleanPath) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveRootsWithAliases(roots []string) []string {
+	if len(roots) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(roots)*2)
+	for _, r := range roots {
+		clean := filepath.Clean(r)
+		if !slices.Contains(out, clean) {
+			out = append(out, clean)
+		}
+		if real, err := filepath.EvalSymlinks(clean); err == nil {
+			realClean := filepath.Clean(real)
+			if !slices.Contains(out, realClean) {
+				out = append(out, realClean)
+			}
+		}
+	}
+	return out
+}
+
 // applyPythonSDKUpdate updates t.pythonSDK and differentially prunes cached
-// externalDirs (and invalidates in-flight external reads) for entries under
-// removed Python library roots that are no longer covered by any valid
-// external library root. Still-valid Python directories and non-Python
-// external library entries are preserved without bumping t.revision.
+// externalDirs, stale expanded paths, and in-flight external reads for entries
+// under removed Python library roots that are not covered by any remaining
+// valid external library root. Still-valid Python directories and non-Python
+// external library entries are preserved without bumping t.revision, and any
+// already-expanded directory under nextRoots missing from externalDirs is
+// reloaded quietly.
 func (t *projectTree) applyPythonSDKUpdate(next workspace.PythonInterpreter) bool {
 	prev := t.pythonSDK.GetUntracked()
 	if pythonInterpreterEqual(prev, next) {
@@ -384,7 +423,17 @@ func (t *projectTree) applyPythonSDKUpdate(next workspace.PythonInterpreter) boo
 	}
 	prevRoots := pythonInterpreterLibraryRoots(prev)
 	nextRoots := pythonInterpreterLibraryRoots(next)
-	if len(prevRoots) > 0 {
+
+	// Fast path: if prevRoots is empty or every previous Python root is still
+	// present in nextRoots (exact cleaned-path check), skip pruning and avoid
+	// any EvalSymlinks calls on the engine thread.
+	var removedPrevRoots []string
+	for _, r := range prevRoots {
+		if !slices.Contains(nextRoots, r) {
+			removedPrevRoots = append(removedPrevRoots, r)
+		}
+	}
+	if len(removedPrevRoots) > 0 {
 		keepRoots := slices.Clone(nextRoots)
 		if t.w != nil && t.root != nil {
 			for _, src := range t.w.effectiveJavaPreferences(t.root.Path).AttachedSources {
@@ -397,23 +446,50 @@ func (t *projectTree) applyPythonSDKUpdate(next workspace.PythonInterpreter) boo
 				}
 			}
 		}
-		isRemovedPyPath := func(p string) bool {
-			if root, _ := resolveExternalLibraryPathInRoots(prevRoots, p); root == "" {
-				return false
-			}
-			if root, _ := resolveExternalLibraryPathInRoots(keepRoots, p); root != "" {
-				return false
-			}
-			return true
+		// Resolve aliases once for the small removed/kept root sets rather than
+		// calling EvalSymlinks per cached externalDirs/reads/expanded entry.
+		removedAliases := resolveRootsWithAliases(removedPrevRoots)
+		keepAliases := resolveRootsWithAliases(keepRoots)
+		isRemovedPyPath := func(cleanPath string) bool {
+			return matchesAnyCleanRoot(removedAliases, cleanPath) && !matchesAnyCleanRoot(keepAliases, cleanPath)
 		}
 		for dir := range t.externalDirs {
-			if isRemovedPyPath(dir) {
+			if isRemovedPyPath(filepath.Clean(dir)) {
 				delete(t.externalDirs, dir)
 			}
 		}
 		for path := range t.reads {
-			if filepath.IsAbs(path) && isRemovedPyPath(path) {
+			if !filepath.IsAbs(path) {
+				continue
+			}
+			if isRemovedPyPath(filepath.Clean(path)) {
 				t.reads[path]++
+			}
+		}
+		if t.expanded != nil {
+			if curExpanded := t.expanded.GetUntracked(); len(curExpanded) > 0 {
+				prunedExpanded := false
+				for _, id := range curExpanded {
+					if id == "" || isVirtualProjectTreeID(id) {
+						continue
+					}
+					clean := filepath.Clean(id)
+					if filepath.IsAbs(clean) && isRemovedPyPath(clean) {
+						prunedExpanded = true
+						break
+					}
+				}
+				if prunedExpanded {
+					t.expanded.Update(func(open []string) []string {
+						return slices.DeleteFunc(slices.Clone(open), func(id string) bool {
+							if id == "" || isVirtualProjectTreeID(id) {
+								return false
+							}
+							clean := filepath.Clean(id)
+							return filepath.IsAbs(clean) && isRemovedPyPath(clean)
+						})
+					})
+				}
 			}
 		}
 	}
@@ -421,7 +497,63 @@ func (t *projectTree) applyPythonSDKUpdate(next workspace.PythonInterpreter) boo
 	// External Libraries) directly without bumping tree.revision, which tracks
 	// project filesystem changes.
 	t.pythonSDK.Set(next)
+
+	// If any directory under nextRoots is already expanded with no cached
+	// externalDirs entry (e.g. restored expansion or switch back to a prior
+	// interpreter), trigger a quiet async reload so it never sticks on Loading.
+	if len(nextRoots) > 0 && t.expanded != nil && t.w != nil && t.w.project.GetUntracked() == t {
+		var nextAliases []string
+		for _, id := range t.expanded.GetUntracked() {
+			if id == "" || isVirtualProjectTreeID(id) {
+				continue
+			}
+			clean := filepath.Clean(id)
+			if !filepath.IsAbs(clean) || t.externalDirs[clean] != nil {
+				continue
+			}
+			matched := matchesAnyCleanRoot(nextRoots, clean)
+			if !matched {
+				if nextAliases == nil {
+					nextAliases = resolveRootsWithAliases(nextRoots)
+				}
+				matched = matchesAnyCleanRoot(nextAliases, clean)
+			}
+			if matched {
+				t.readExternalDirQuiet(clean)
+			}
+		}
+	}
 	return true
+}
+
+func preserveLivePythonRootsOnStaticReprobe(prev, staticInterp workspace.PythonInterpreter, trusted bool) workspace.PythonInterpreter {
+	if !trusted || !prev.Valid || !staticInterp.Valid || prev.Path == "" || staticInterp.Path == "" {
+		return staticInterp
+	}
+	if filepath.Clean(prev.Path) != filepath.Clean(staticInterp.Path) {
+		return staticInterp
+	}
+	merged := staticInterp
+	if merged.StdlibPath == "" && prev.StdlibPath != "" {
+		merged.StdlibPath = prev.StdlibPath
+	}
+	if len(prev.SitePackages) > 0 {
+		sites := slices.Clone(merged.SitePackages)
+		for _, sp := range prev.SitePackages {
+			clean := filepath.Clean(sp)
+			if clean == "" {
+				continue
+			}
+			if !slices.ContainsFunc(sites, func(cur string) bool { return filepath.Clean(cur) == clean }) {
+				sites = append(sites, sp)
+			}
+		}
+		merged.SitePackages = sites
+	}
+	if prev.Version != "" && (merged.Version == "" || prev.StdlibPath != "") {
+		merged.Version = prev.Version
+	}
+	return merged
 }
 
 func (w *workbench) watchPythonSettings(cx *core.Scope, tree *projectTree) {
@@ -449,11 +581,12 @@ func (w *workbench) watchPythonSettings(cx *core.Scope, tree *projectTree) {
 				if ctx.Err() != nil || tree.ctx.Err() != nil || tree.pythonSDKRequest != req {
 					return
 				}
-				tree.applyPythonSDKUpdate(staticInterp)
+				effectiveStatic := preserveLivePythonRootsOnStaticReprobe(tree.pythonSDK.GetUntracked(), staticInterp, trusted)
+				tree.applyPythonSDKUpdate(effectiveStatic)
 				// Push updated Python configuration to active basedpyright session if running.
-				cfg := w.pythonLSPConfigFor(rootPath, staticInterp)
+				cfg := w.pythonLSPConfigFor(rootPath, effectiveStatic)
 				tree.lsp.setPythonConfig(cfg)
-				if trusted && staticInterp.Path != "" {
+				if trusted && effectiveStatic.Path != "" {
 					go func() {
 						_ = tree.lsp.router.DidChangeConfiguration(ctx, "basedpyright", cfg)
 					}()
