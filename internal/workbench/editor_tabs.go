@@ -603,7 +603,7 @@ func (w *workbench) setActiveTab(b *buffer) {
 			w.group.Get().active.Set(nil)
 		}
 	})
-	w.evictInactiveEditorHolders(maxMountedInactiveTabs)
+	w.scheduleInactiveEditorEviction()
 }
 
 func (w *workbench) focusActiveEditor() {

@@ -214,6 +214,14 @@ func TestDebuggerDataViewsRuntime(t *testing.T) {
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1200, 760))
 	app.WaitFor("id:folder-entries >> text:main.go", uiWait)
 	app.DoublePress("id:folder-entries >> text:main.go")
+	app.WaitFor("role:tab main.go", uiWait)
+	app.WaitFor("id:editor-text >> text:package main", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool {
+			active := w.active.Get()
+			return active != nil && active.editorMounted && (w.pane.Get() == "" || w.pane.Get() == "editor")
+		})
+	})
 	goToDebugTestLine(app, "8")
 	app.Key("mod+f8")
 	app.Press("id:debug.start")

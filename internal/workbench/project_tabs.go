@@ -518,7 +518,7 @@ func (w *workbench) switchProjectTab(target *projectTab) {
 		}
 		w.applyProjectTab(target)
 	})
-	w.evictInactiveEditorHolders(maxMountedInactiveTabs)
+	w.scheduleInactiveEditorEviction()
 	if target.pane == "editor" && target.group != nil && target.group.active.GetUntracked() != nil {
 		w.focusActiveEditor()
 	}

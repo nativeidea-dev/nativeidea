@@ -29,7 +29,7 @@ func TestEditorTabHolderLRUEvictionPreservesViewStateAndDirtyTabs(t *testing.T) 
 		t.Skip("headless workbench test")
 	}
 	root := t.TempDir()
-	const fileCount = 8
+	const fileCount = maxMountedInactiveTabs + 4
 	relPaths := make([]string, fileCount)
 	for i := 0; i < fileCount; i++ {
 		rel := fmt.Sprintf("Demo%d.java", i)
@@ -83,7 +83,7 @@ func TestEditorTabHolderLRUEvictionPreservesViewStateAndDirtyTabs(t *testing.T) 
 		})
 	})
 
-	// Open the remaining 6 clean tabs so total tabs == 8.
+	// Open the remaining clean tabs so total tabs == fileCount.
 	for i := 2; i < fileCount; i++ {
 		openAndWait(relPaths[i], i+1)
 	}
@@ -409,7 +409,7 @@ func TestMemoryRetentionProjectReplaceUpdatesEvictedTabAndDisk(t *testing.T) {
 		t.Skip("headless workbench test")
 	}
 	root := t.TempDir()
-	const fileCount = 6
+	const fileCount = maxMountedInactiveTabs + 3
 	relPaths := make([]string, fileCount)
 	for i := 0; i < fileCount; i++ {
 		rel := fmt.Sprintf("Replace%d.java", i)
@@ -524,7 +524,7 @@ func TestMemoryRetentionEvictedUndoOwnerSplitUndoRedoAndViewState(t *testing.T) 
 		t.Skip("headless workbench test")
 	}
 	root := t.TempDir()
-	const fileCount = 6
+	const fileCount = maxMountedInactiveTabs + 3
 	relPaths := make([]string, fileCount)
 	for i := 0; i < fileCount; i++ {
 		rel := fmt.Sprintf("Split%d.java", i)
