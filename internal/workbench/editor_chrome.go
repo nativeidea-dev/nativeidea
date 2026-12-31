@@ -7,7 +7,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -25,6 +24,49 @@ func editorNumberEdge(cx *core.Scope, b *buffer, e *editor.Editor) func() core.P
 		digits := len(strconv.Itoa(strings.Count(b.text, "\n") + 1))
 		return max(20, core.Points(digits)*digitWidth+4)
 	}).Get
+}
+
+func (w *workbench) resolvedEditorCanvasBackground(cx *core.Scope, language string) core.Color {
+	p := cx.Palette()
+	bg := p.Colors["editorSurface"]
+	if bg == 0 {
+		bg = p.Surface
+	}
+	if scheme, ok := w.customEditorColorSchemes.Get()[w.editorColorSchemeID.Get()]; ok {
+		if surface, exists := scheme.Colors["editorSurface"]; exists && surface != 0 {
+			bg = surface
+		}
+		if attribute, found := editorSchemeAttributeFor(normalizeImportedEditorScheme(scheme), "editorText", language); found && attribute.HasBackground {
+			bg = attribute.Background
+		}
+	}
+	return bg
+}
+
+func (w *workbench) resolvedEditorGutterBackground(cx *core.Scope, language string) core.Color {
+	if scheme, ok := w.customEditorColorSchemes.Get()[w.editorColorSchemeID.Get()]; ok {
+		if bg, exists := scheme.Colors["editorGutterBackground"]; exists && bg != 0 {
+			return bg
+		}
+	}
+	return w.resolvedEditorCanvasBackground(cx, language)
+}
+
+func editorGutterDivider(cx *core.Scope) core.Node {
+	return core.View{
+		TestID:        "editor-gutter-divider",
+		PointerEvents: core.PointerEventsNone,
+		Style: core.Style{
+			Position: core.Absolute,
+			Top:      core.Pt(0),
+			Bottom:   core.Pt(0),
+			Right:    core.Pt(0),
+			Width:    core.Pt(1),
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{Background: role(cx, "editorGutterBorder")()}
+		},
+	}
 }
 
 func (w *workbench) documentEditorStyles(cx *core.Scope, b *buffer, size, numberEdge core.Points) editor.Styles {
@@ -65,9 +107,9 @@ func (w *workbench) documentEditorStyles(cx *core.Scope, b *buffer, size, number
 		caretStyle = core.Style{Background: caretColor, Width: core.Pt(2)}
 	}
 	font := w.currentEditorFont.Get()
+	gutterBg := w.resolvedEditorGutterBackground(cx, editorLanguage(b.fileType))
 	return editor.Styles{
-		Gutter: core.Style{Color: c["gutter"], Background: c["editorSurface"],
-			Shadows: []core.BoxShadow{ui.Inner(-1, 0, 0, c["editorGutterBorder"])}},
+		Gutter: core.Style{Color: c["gutter"], Background: gutterBg},
 		FoldMarker: w.foldMarkerStyle(cx).Merge(core.Style{
 			Position: core.Absolute, Right: core.Pt(4), Top: core.Pt(0), Width: core.Pt(16),
 		}),
@@ -128,6 +170,9 @@ func gutterCaretRow(cx *core.Scope, b *buffer, lineHeight core.Points) core.Node
 	})
 	caretLine := core.NewMemo(cx, func() int { return b.caret.Get().Line })
 	visibleCaretLine := core.NewMemo(cx, func() int {
+		if !b.editorFocus.Get() {
+			return -1
+		}
 		line := caretLine.Get()
 		count := lineCount.Get()
 		if line < 0 || line >= count {

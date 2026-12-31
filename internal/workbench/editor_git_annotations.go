@@ -1937,7 +1937,7 @@ func (a *editorGitAnnotations) wrap(cx *core.Scope, content core.View) core.Node
 				layout := layoutMemo.Get()
 				return core.Style{
 					Width:       core.Pt(layout.totalWidth),
-					Background:  role(cx, "editorSurface")(),
+					Background:  a.w.resolvedEditorGutterBackground(cx, editorLanguage(b.fileType)),
 					Borders:     core.Edges{Right: 1},
 					BorderColor: role(cx, "editorGutterBorder")(),
 				}
@@ -2054,7 +2054,7 @@ func (a *editorGitAnnotations) wrap(cx *core.Scope, content core.View) core.Node
 						Label:  fullLabel,
 						Style:  baseStyle,
 						StyleFunc: func() core.Style {
-							editorSurface := role(cx, "editorSurface")()
+							editorSurface := a.w.resolvedEditorGutterBackground(cx, editorLanguage(b.fileType))
 							strongColor := role(cx, "strong")()
 							textColor := role(cx, "text")()
 							secondaryColor := role(cx, "secondary")()

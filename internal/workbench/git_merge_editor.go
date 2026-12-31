@@ -50,8 +50,18 @@ func (p *gitMergePanes) gutter(cx *core.Scope, side merge.Version, id string) co
 		}
 		return rows
 	}
-	return core.View{Style: core.Style{Width: core.Pt(18), FlexShrink: core.NoShrink, Overflow: core.Hidden},
-		StyleFunc: func() core.Style { return core.Style{Background: role(cx, "surface")()} },
+	return core.View{TestID: id + ".resolve-gutter", Style: core.Style{Width: core.Pt(18), FlexShrink: core.NoShrink, Overflow: core.Hidden},
+		StyleFunc: func() core.Style {
+			if p.w != nil && p.s != nil {
+				lang := editorLanguage(p.w.detectFileType(p.s.path, ""))
+				return core.Style{Background: p.w.resolvedEditorGutterBackground(cx, lang)}
+			}
+			bg := role(cx, "editorSurface")()
+			if bg == 0 {
+				bg = role(cx, "surface")()
+			}
+			return core.Style{Background: bg}
+		},
 		Children: []core.Node{core.Each(visible, func(i int) int { return i },
 			func(cx *core.Scope, index func() int, _ func() int) core.Node {
 				btn := base.Button{TestID: id + ".resolve", Label: tr.GitMergeResolveSimple(), Disabled: p.s.unavailable,
@@ -374,11 +384,29 @@ func (p *gitMergePanes) bandY(side merge.Version, span merge.Range, divIdx int) 
 func (p *gitMergePanes) mountEditor(side merge.Version, e editor.Editor) core.Node {
 	return core.Func(func(cx *core.Scope) core.Node {
 		focused, composing := core.NewSignal(cx, false), core.NewSignal(cx, false)
-		e.OnFocus = func() { focused.Set(true) }
-		e.OnBlur = func() { focused.Set(false) }
+		onFocus, onBlur := e.OnFocus, e.OnBlur
+		e.OnFocus = func() {
+			focused.Set(true)
+			if onFocus != nil {
+				onFocus()
+			}
+		}
+		e.OnBlur = func() {
+			focused.Set(false)
+			if onBlur != nil {
+				onBlur()
+			}
+		}
 		view := e.Render(cx).Render(cx).(core.View)
 		view.Ref = &p.editorRefs[side]
 		if scroll, ok := view.Children[0].(core.Scroll); ok {
+			if content, ok := scroll.Children[0].(core.View); ok && len(content.Children) == 2 {
+				if gutter, ok := content.Children[0].(core.View); ok {
+					gutter.TestID = e.TestID + ".gutter"
+					content.Children[0] = gutter
+					scroll.Children[0] = content
+				}
+			}
 			if s := p.scrollRefs[side]; s != nil {
 				s.Set(scroll.Ref)
 				cx.Cleanup(func() {
