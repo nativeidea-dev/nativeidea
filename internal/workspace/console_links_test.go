@@ -175,6 +175,43 @@ func TestParseConsoleSourceLinksJVMStackFrames(t *testing.T) {
 			},
 		},
 		{
+			name: "Java 9+ build-metadata plus module prefix",
+			line: "\tat java.base@21.0.2+13-LTS/java.lang.String.valueOf(String.java:4215)",
+			wants: []wantSpan{
+				{text: "java.lang.String", className: "java.lang.String", methodName: "valueOf", path: "String.java", line: 4215},
+				{text: "String.java:4215", className: "java.lang.String", methodName: "valueOf", path: "String.java", line: 4215},
+			},
+		},
+		{
+			name: "Lambda proxy frame with ordinal and address",
+			line: "\tat com.example.Foo$$Lambda$14/0x0000000800c01000.run(Unknown Source)",
+			wants: []wantSpan{
+				{text: "com.example.Foo$$Lambda$14", className: "com.example.Foo$$Lambda$14", methodName: "run", path: "", line: 0},
+			},
+		},
+		{
+			name: "JDK 17+ Lambda proxy frame without ordinal",
+			line: "\tat com.example.Foo$$Lambda/0x0000000800c01000.accept(Unknown Source)",
+			wants: []wantSpan{
+				{text: "com.example.Foo$$Lambda", className: "com.example.Foo$$Lambda", methodName: "accept", path: "", line: 0},
+			},
+		},
+		{
+			name: "Module prefixed Lambda proxy frame",
+			line: "\tat my.mod/com.example.Foo$$Lambda$14/0x0000000800c01000.run(Unknown Source)",
+			wants: []wantSpan{
+				{text: "com.example.Foo$$Lambda$14", className: "com.example.Foo$$Lambda$14", methodName: "run", path: "", line: 0},
+			},
+		},
+		{
+			name: "JVM frame with zero line number does not pollute Path",
+			line: "\tat com.example.Foo.bar(Foo.java:0)",
+			wants: []wantSpan{
+				{text: "com.example.Foo", className: "com.example.Foo", methodName: "bar", path: "Foo.java", line: 0},
+				{text: "Foo.java:0", className: "com.example.Foo", methodName: "bar", path: "Foo.java", line: 0},
+			},
+		},
+		{
 			name: "Java 9+ custom module prefix",
 			line: "\tat my.mod/com.example.App.main(App.java:12)",
 			wants: []wantSpan{

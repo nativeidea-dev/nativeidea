@@ -523,7 +523,7 @@ func (w *workbench) debugConsoleView(cx *core.Scope, tree *projectTree, s *goDeb
 			debugExpressionField(cx, input, submit),
 		}}
 	s.onSourceLink = func(link workspace.ConsoleSourceLink) {
-		w.openConsoleSourceLink(tree, s.config.WorkingDirectory, link)
+		w.openConsoleSourceLink(tree, consoleLinkModuleDir(s.config), link)
 	}
 	return core.View{Style: fill.Merge(core.Style{Direction: core.Row}), Children: []core.Node{
 		tools,

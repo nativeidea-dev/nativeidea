@@ -5,8 +5,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -195,6 +198,35 @@ func TestConsoleStackTraceClassAndFileLinksNavigation(t *testing.T) {
 }
 
 func TestConsoleExternalJDKSrcZipFallback(t *testing.T) {
+	// 1. Archive with ONLY unsafe zip entries (.. / . / !/) must be rejected completely.
+	unsafeZipPath := filepath.Join(t.TempDir(), "unsafe.zip")
+	uf, err := os.Create(unsafeZipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uzw := zip.NewWriter(uf)
+	for _, badEntry := range []string{
+		"../java/lang/NullPointerException.java",
+		"./java/lang/NullPointerException.java",
+		"mod!/java/lang/NullPointerException.java",
+	} {
+		ew, cErr := uzw.Create(badEntry)
+		if cErr != nil {
+			t.Fatal(cErr)
+		}
+		_, _ = ew.Write([]byte("public class NullPointerException {}\n"))
+	}
+	if err := uzw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := uf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := resolveExternalJavaClassSource(context.Background(), "", []string{"", "   ", unsafeZipPath}, "java.lang.NullPointerException", "", "", true); got != "" {
+		t.Fatalf("unsafe archive entries must be rejected, got %q", got)
+	}
+
+	// 2. JDK src.zip containing unsafe entries alongside a valid module entry skips unsafe ones and resolves the valid entry.
 	jdkDir := t.TempDir()
 	libDir := filepath.Join(jdkDir, "lib")
 	if err := os.MkdirAll(libDir, 0o755); err != nil {
@@ -206,6 +238,11 @@ func TestConsoleExternalJDKSrcZipFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	zw := zip.NewWriter(f)
+	badW, err := zw.Create("../java/lang/NullPointerException.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = badW.Write([]byte("public class Bad {}\n"))
 	w, err := zw.Create("java.base/java/lang/NullPointerException.java")
 	if err != nil {
 		t.Fatal(err)
@@ -218,17 +255,293 @@ func TestConsoleExternalJDKSrcZipFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// needLine=true reads directly from the matched zip entry to find the class declaration line (0-based line 2).
 	target, extReadOnly, line := resolveExternalJavaClassSource(
-		context.Background(), jdkDir, nil, "java.lang.NullPointerException", "", "",
+		context.Background(), jdkDir, []string{"", "  "}, "java.lang.NullPointerException", "", "", true,
 	)
 	want := srcZipPath + "!/java.base/java/lang/NullPointerException.java"
 	if target != want || extReadOnly || line != 2 {
-		t.Fatalf("resolveExternalJavaClassSource = (%q, %v, %d), want (%q, false, 2)", target, extReadOnly, line, want)
+		t.Fatalf("resolveExternalJavaClassSource(needLine=true) = (%q, %v, %d), want (%q, false, 2)", target, extReadOnly, line, want)
+	}
+
+	// needLine=false (when link.Line > 0) skips reading the entry body and returns line 0.
+	targetNoLine, extReadOnlyNoLine, lineNoLine := resolveExternalJavaClassSource(
+		context.Background(), jdkDir, nil, "java.lang.NullPointerException", "", "", false,
+	)
+	if targetNoLine != want || extReadOnlyNoLine || lineNoLine != 0 {
+		t.Fatalf("resolveExternalJavaClassSource(needLine=false) = (%q, %v, %d), want (%q, false, 0)", targetNoLine, extReadOnlyNoLine, lineNoLine, want)
 	}
 
 	// Non-existent class fails cleanly with empty result and no panic.
-	if miss, _, _ := resolveExternalJavaClassSource(context.Background(), jdkDir, nil, "com.missing.GhostException", "", ""); miss != "" {
+	if miss, _, _ := resolveExternalJavaClassSource(context.Background(), jdkDir, nil, "com.missing.GhostException", "", "", true); miss != "" {
 		t.Fatalf("missing external class returned %q, want empty", miss)
+	}
+}
+
+func TestResolvePythonProjectFileSymlinkEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+	root := t.TempDir()
+	outside := t.TempDir()
+	writeSearchFixture(t, root, "app.py", "print('ok')\n")
+	writeSearchFixture(t, outside, "secret.py", "SECRET = 1\n")
+
+	if err := os.Symlink(filepath.Join(outside, "secret.py"), filepath.Join(root, "escape.py")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "extdir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "app.py"), filepath.Join(root, "local_link.py")); err != nil {
+		t.Fatal(err)
+	}
+
+	if rel, ok := resolvePythonProjectFile(root, "", "escape.py"); ok || rel != "" {
+		t.Fatalf("escaping file symlink must be rejected, got (%q, %v)", rel, ok)
+	}
+	if rel, ok := resolvePythonProjectFile(root, "", "extdir/secret.py"); ok || rel != "" {
+		t.Fatalf("escaping directory symlink must be rejected, got (%q, %v)", rel, ok)
+	}
+	if rel, ok := resolvePythonProjectFile(root, "", "app.py"); !ok || rel != "app.py" {
+		t.Fatalf("valid local file = (%q, %v), want (app.py, true)", rel, ok)
+	}
+	if rel, ok := resolvePythonProjectFile(root, "", "local_link.py"); !ok || rel != "app.py" {
+		t.Fatalf("internal symlink = (%q, %v), want (app.py, true)", rel, ok)
+	}
+}
+
+func TestResolveInnerClassAndInnerExceptionLineTargeting(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFixture(t, root, "src/main/java/com/example/Outer.java", strings.Join([]string{
+		"package com.example;",
+		"",
+		"public class Outer {",
+		"    public void run() {}",
+		"",
+		"    public static class Inner {",
+		"        public void run() {}",
+		"    }",
+		"",
+		"    public static class InnerException extends RuntimeException {",
+		"    }",
+		"}",
+		"",
+	}, "\n"))
+
+	// Inner exception header (no line, no method) lands on InnerException declaration (0-based line 9).
+	rel, line := resolveJavaClassSourceFileWithHint(context.Background(), root, "", "com.example.Outer$InnerException", "", "")
+	if rel != "src/main/java/com/example/Outer.java" || line != 9 {
+		t.Fatalf("Outer$InnerException = (%q, %d), want (src/main/java/com/example/Outer.java, 9)", rel, line)
+	}
+
+	// Inner class method (Unknown Source, no line) prefers Inner.run() (line 6) over Outer.run() (line 3).
+	rel, line = resolveJavaClassSourceFileWithHint(context.Background(), root, "", "com.example.Outer$Inner", "run", "")
+	if rel != "src/main/java/com/example/Outer.java" || line != 6 {
+		t.Fatalf("Outer$Inner.run = (%q, %d), want (src/main/java/com/example/Outer.java, 6)", rel, line)
+	}
+
+	// Missing inner class name falls back to Outer declaration (0-based line 2).
+	rel, line = resolveJavaClassSourceFileWithHint(context.Background(), root, "", "com.example.Outer$Missing", "", "")
+	if rel != "src/main/java/com/example/Outer.java" || line != 2 {
+		t.Fatalf("Outer$Missing = (%q, %d), want (src/main/java/com/example/Outer.java, 2)", rel, line)
+	}
+
+	// Synthetic Lambda proxy class falls back cleanly to Outer.java (Outer declaration line 2).
+	rel, line = resolveJavaClassSourceFileWithHint(context.Background(), root, "", "com.example.Outer$$Lambda$14", "", "")
+	if rel != "src/main/java/com/example/Outer.java" || line != 2 {
+		t.Fatalf("Outer$$Lambda$14 = (%q, %d), want (src/main/java/com/example/Outer.java, 2)", rel, line)
+	}
+}
+
+func TestConsoleSourceLinkPrefersModuleDirOverWorkingDir(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFixture(t, root, "module-a/src/main/java/com/example/SharedApp.java", "package com.example;\npublic class SharedApp {\n    void run() {}\n}\n")
+	writeSearchFixture(t, root, "module-b/src/main/java/com/example/SharedApp.java", "package com.example;\npublic class SharedApp {\n    void run() {}\n}\n")
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	var runSession *goExecution
+	app.Post(func() {
+		tree := w.project.Get()
+		runSession = &goExecution{
+			config: goRunConfig{
+				ID:               "java:module-b",
+				Name:             "SharedApp (module-b)",
+				TypeID:           "java-application",
+				ModuleDir:        "module-b",
+				WorkingDirectory: ".",
+			},
+			executionConsole: newExecutionConsole(w.cx),
+			active:           core.NewSignal(w.cx, false),
+			failed:           core.NewSignal(w.cx, true),
+			pinned:           core.NewSignal(w.cx, false),
+			status:           core.NewSignal(w.cx, ""),
+			change:           core.NewSignal(w.cx, uint64(0)),
+			selectedTest:     core.NewSignal(w.cx, ""),
+			tests:            make(map[string]*goTestResult),
+			build:            core.NewSignal(w.cx, (*goBuildResult)(nil)),
+		}
+		tree.executions.tabs.Set([]*goExecution{runSession})
+		tree.executions.run.Set(runSession)
+		tree.docks.show(runPaneID)
+	})
+	app.WaitFor("id:run-output", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		var wired bool
+		app.Post(func() { wired = runSession != nil && runSession.onSourceLink != nil })
+		app.Settle()
+		return wired
+	})
+	app.Post(func() {
+		link, ok := workspace.ParseConsoleSourceLink("\tat com.example.SharedApp.run(SharedApp.java:3)")
+		if !ok {
+			t.Errorf("failed to parse SharedApp frame")
+			return
+		}
+		runSession.onSourceLink(link)
+	})
+	waitActiveEditorAt(t, app, w, "module-b/src/main/java/com/example/SharedApp.java", 2)
+}
+
+func TestConsoleSourceLinkCancellationSupersedeAndDisposed(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFixture(t, root, "src/main/java/com/example/Slow.java", "package com.example;\npublic class Slow {\n    void run() {}\n}\n")
+	writeSearchFixture(t, root, "src/main/java/com/example/Fast.java", "package com.example;\npublic class Fast {\n    void run() {}\n}\n")
+
+	// Cancelled context immediately aborts both walkers.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if rel, _ := resolveJavaClassSourceFileWithHint(cancelledCtx, root, "", "com.example.Slow", "", ""); rel != "" {
+		t.Fatalf("cancelled resolveJavaClassSourceFileWithHint = %q, want empty", rel)
+	}
+	if rel, ok := resolveProjectFileByBasename(cancelledCtx, root, "", "Slow.java"); ok || rel != "" {
+		t.Fatalf("cancelled resolveProjectFileByBasename = (%q, %v), want empty", rel, ok)
+	}
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	// 1. Slow console-link lookup superseded by a newer console-link click:
+	//    previous lookupCtx is cancelled immediately and late completion cannot overwrite Fast.java.
+	slowStarted := make(chan struct{})
+	slowRelease := make(chan struct{})
+	var firstCtxCancelled atomic.Bool
+	var hookCalls atomic.Int32
+	app.Post(func() {
+		w.consoleLinkBeforeResolve = func(ctx context.Context) {
+			if hookCalls.Add(1) == 1 {
+				close(slowStarted)
+				<-slowRelease
+				if ctx.Err() != nil {
+					firstCtxCancelled.Store(true)
+				}
+			}
+		}
+		tree := w.project.Get()
+		w.openConsoleSourceLink(tree, "", workspace.ConsoleSourceLink{
+			ClassName: "com.example.Slow", Path: "Slow.java", Line: 3,
+		})
+	})
+	app.Settle()
+	select {
+	case <-slowStarted:
+	case <-time.After(uiWait):
+		t.Fatal("timed out waiting for slow console-link lookup to start")
+	}
+
+	// Second click supersedes the first lookup.
+	app.Post(func() {
+		tree := w.project.Get()
+		w.openConsoleSourceLink(tree, "", workspace.ConsoleSourceLink{
+			ClassName: "com.example.Fast", Path: "Fast.java", Line: 3,
+		})
+	})
+	waitActiveEditorAt(t, app, w, "src/main/java/com/example/Fast.java", 2)
+
+	// Release first (now-cancelled) lookup and verify it saw cancellation and never overwrote Fast.java.
+	close(slowRelease)
+	app.WaitUntil(uiWait, func() bool { return firstCtxCancelled.Load() })
+	app.Settle()
+	waitActiveEditorAt(t, app, w, "src/main/java/com/example/Fast.java", 2)
+
+	// 2. Slow lookup superseded by a direct w.openEditor call (request generation mismatch) cannot overwrite.
+	slow2Started := make(chan context.Context, 1)
+	slow2Release := make(chan struct{})
+	app.Post(func() {
+		w.consoleLinkBeforeResolve = func(ctx context.Context) {
+			slow2Started <- ctx
+			<-slow2Release
+		}
+		tree := w.project.Get()
+		w.openConsoleSourceLink(tree, "", workspace.ConsoleSourceLink{
+			ClassName: "com.example.Slow", Path: "Slow.java", Line: 2,
+		})
+	})
+	app.Settle()
+	var slow2Ctx context.Context
+	select {
+	case slow2Ctx = <-slow2Started:
+	case <-time.After(uiWait):
+		t.Fatal("timed out waiting for second slow lookup to start")
+	}
+	app.Post(func() {
+		w.consoleLinkBeforeResolve = nil
+		tree := w.project.Get()
+		w.openEditor(tree.root, "src/main/java/com/example/Fast.java", editorOpening{})
+	})
+	close(slow2Release)
+	app.WaitUntil(uiWait, func() bool { return slow2Ctx.Err() != nil })
+	app.Settle()
+	var activePath string
+	app.Post(func() {
+		if b := w.active.Get(); b != nil {
+			activePath = b.path.Get()
+		}
+	})
+	app.Settle()
+	if activePath != "src/main/java/com/example/Fast.java" {
+		t.Fatalf("stale console-link lookup overwrote editor: got %q, want Fast.java", activePath)
+	}
+
+	// 3. Disposed workbench ignores both new and late-completing console-link lookups safely.
+	slow3Started := make(chan context.Context, 1)
+	slow3Release := make(chan struct{})
+	app.Post(func() {
+		w.consoleLinkBeforeResolve = func(ctx context.Context) {
+			slow3Started <- ctx
+			<-slow3Release
+		}
+		tree := w.project.Get()
+		w.openConsoleSourceLink(tree, "", workspace.ConsoleSourceLink{
+			ClassName: "com.example.Slow", Path: "Slow.java", Line: 2,
+		})
+	})
+	app.Settle()
+	var slow3Ctx context.Context
+	select {
+	case slow3Ctx = <-slow3Started:
+	case <-time.After(uiWait):
+		t.Fatal("timed out waiting for third slow lookup to start")
+	}
+	app.Post(func() {
+		w.disposed = true
+		w.consoleLinkBeforeResolve = nil
+	})
+	close(slow3Release)
+	app.WaitUntil(uiWait, func() bool { return slow3Ctx.Err() != nil })
+	app.Settle()
+	// Restore disposed flag so test teardown completes normally, and verify Slow.java was NOT opened.
+	app.Post(func() {
+		w.disposed = false
+		if b := w.active.Get(); b != nil {
+			activePath = b.path.Get()
+		}
+	})
+	app.Settle()
+	if activePath != "src/main/java/com/example/Fast.java" {
+		t.Fatalf("disposed workbench opened %q instead of keeping Fast.java", activePath)
 	}
 }
 

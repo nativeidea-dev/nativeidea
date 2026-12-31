@@ -2020,7 +2020,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 			for _, d := range svc.threadDumps.Get()[configID] {
 				if d.id == dumpID {
 					cfg, _ := w.findRunConfigByID(tree, configID)
-					return serviceConsoleBinding{tabID: activeTab, workDir: cfg.WorkingDirectory, dump: d}
+					return serviceConsoleBinding{tabID: activeTab, workDir: consoleLinkModuleDir(cfg), dump: d}
 				}
 			}
 		}
@@ -2029,21 +2029,21 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 			return serviceConsoleBinding{
 				tabID:   servicesDetailTabConsole,
 				console: &dbgSess.executionConsole,
-				workDir: dbgSess.config.WorkingDirectory,
+				workDir: consoleLinkModuleDir(dbgSess.config),
 			}
 		}
 		if runSess != nil {
 			return serviceConsoleBinding{
 				tabID:   servicesDetailTabConsole,
 				console: &runSess.executionConsole,
-				workDir: runSess.config.WorkingDirectory,
+				workDir: consoleLinkModuleDir(runSess.config),
 			}
 		}
 		if dbgSess != nil {
 			return serviceConsoleBinding{
 				tabID:   servicesDetailTabConsole,
 				console: &dbgSess.executionConsole,
-				workDir: dbgSess.config.WorkingDirectory,
+				workDir: consoleLinkModuleDir(dbgSess.config),
 			}
 		}
 		return serviceConsoleBinding{tabID: servicesDetailTabConsole}

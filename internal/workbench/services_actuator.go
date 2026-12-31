@@ -425,11 +425,9 @@ func (w *workbench) navigateToJavaClassOrMethod(tree *projectTree, moduleDir, fq
 	if tree == nil || tree.root == nil || strings.TrimSpace(fqcn) == "" {
 		return
 	}
-	cleanClass := strings.TrimSpace(fqcn)
-	if dollar := strings.IndexByte(cleanClass, '$'); dollar >= 0 {
-		cleanClass = cleanClass[:dollar]
-	}
-	if !isSafeJavaFQCN(cleanClass) {
+	rawClass := strings.TrimSpace(fqcn)
+	outerClass, _, _ := splitJavaOuterAndInnerSimple(rawClass)
+	if !isSafeJavaFQCN(outerClass) {
 		return
 	}
 	root := tree.root
@@ -440,7 +438,7 @@ func (w *workbench) navigateToJavaClassOrMethod(tree *projectTree, moduleDir, fq
 	}
 
 	go func() {
-		rel, line := resolveJavaClassSourceFile(ctx, rootPath, moduleDir, cleanClass, methodName)
+		rel, line := resolveJavaClassSourceFile(ctx, rootPath, moduleDir, rawClass, methodName)
 		if rel == "" || ctx.Err() != nil {
 			return
 		}
@@ -472,12 +470,38 @@ func isSafeSingleFileName(name string) bool {
 	return true
 }
 
-func resolveJavaClassSourceFileWithHint(ctx context.Context, rootPath, moduleDir, fqcn, methodName, fileHint string) (string, int) {
-	cleanClass := strings.TrimSpace(fqcn)
-	if dollar := strings.IndexByte(cleanClass, '$'); dollar >= 0 {
-		cleanClass = cleanClass[:dollar]
+func splitJavaOuterAndInnerSimple(fqcn string) (outerClass, outerSimple, innerSimple string) {
+	trimmed := strings.TrimSpace(fqcn)
+	outerClass = trimmed
+	var nestedSuffix string
+	if dollar := strings.IndexByte(trimmed, '$'); dollar >= 0 {
+		outerClass = trimmed[:dollar]
+		nestedSuffix = trimmed[dollar+1:]
 	}
-	if strings.TrimSpace(rootPath) == "" || !isSafeJavaFQCN(cleanClass) {
+	outerSimple = outerClass
+	if dot := strings.LastIndexByte(outerClass, '.'); dot >= 0 {
+		outerSimple = outerClass[dot+1:]
+	}
+	if nestedSuffix != "" && !strings.HasPrefix(nestedSuffix, "$") {
+		parts := strings.Split(nestedSuffix, "$")
+		for i := len(parts) - 1; i >= 0; i-- {
+			p := parts[i]
+			if p == "" {
+				break
+			}
+			if p[0] >= '0' && p[0] <= '9' {
+				continue
+			}
+			innerSimple = p
+			break
+		}
+	}
+	return outerClass, outerSimple, innerSimple
+}
+
+func resolveJavaClassSourceFileWithHint(ctx context.Context, rootPath, moduleDir, fqcn, methodName, fileHint string) (string, int) {
+	cleanClass, simpleName, innerSimple := splitJavaOuterAndInnerSimple(fqcn)
+	if strings.TrimSpace(rootPath) == "" || !isSafeJavaFQCN(cleanClass) || ctx.Err() != nil {
 		return "", 0
 	}
 	cleanRoot := filepath.Clean(rootPath)
@@ -490,11 +514,9 @@ func resolveJavaClassSourceFileWithHint(ctx context.Context, rootPath, moduleDir
 	relBase := strings.ReplaceAll(cleanClass, ".", "/")
 	pkgName := ""
 	pkgSlash := ""
-	simpleName := cleanClass
 	if idx := strings.LastIndexByte(cleanClass, '.'); idx >= 0 {
 		pkgName = cleanClass[:idx]
 		pkgSlash = strings.ReplaceAll(pkgName, ".", "/")
-		simpleName = cleanClass[idx+1:]
 	}
 
 	hintBase := strings.TrimSpace(fileHint)
@@ -592,7 +614,10 @@ func resolveJavaClassSourceFileWithHint(ctx context.Context, rootPath, moduleDir
 		var fallbackRel string
 		visited := 0
 		_ = fs.WalkDir(osRoot.FS(), ".", func(p string, d fs.DirEntry, wErr error) error {
-			if wErr != nil || ctx.Err() != nil {
+			if ctx.Err() != nil {
+				return fs.SkipAll
+			}
+			if wErr != nil {
 				return fs.SkipDir
 			}
 			visited++
@@ -634,10 +659,10 @@ func resolveJavaClassSourceFileWithHint(ctx context.Context, rootPath, moduleDir
 			foundRel = fallbackRel
 		}
 	}
-	if foundRel == "" {
+	if foundRel == "" || ctx.Err() != nil {
 		return "", 0
 	}
-	line := findMethodOrClassLineInRoot(osRoot, foundRel, simpleName, methodName)
+	line := findMethodOrClassLineInRoot(osRoot, foundRel, simpleName, innerSimple, methodName)
 	return foundRel, line
 }
 
@@ -657,7 +682,7 @@ func fileMatchesJavaPackage(osRoot *os.Root, relPath, wantPkg string) bool {
 	return len(m) >= 2 && string(m[1]) == wantPkg
 }
 
-func findMethodOrClassLineInRoot(osRoot *os.Root, relPath, simpleClass, methodName string) int {
+func findMethodOrClassLineInRoot(osRoot *os.Root, relPath, simpleClass, innerClass, methodName string) int {
 	f, err := osRoot.Open(relPath)
 	if err != nil {
 		return 0
@@ -667,23 +692,47 @@ func findMethodOrClassLineInRoot(osRoot *os.Root, relPath, simpleClass, methodNa
 	if err != nil {
 		return 0
 	}
-	return findMethodOrClassLineInSource(string(raw), simpleClass, methodName)
+	return findMethodOrClassLineInSource(string(raw), simpleClass, innerClass, methodName)
 }
 
-func findMethodOrClassLineInSource(content, simpleClass, methodName string) int {
+func findMethodOrClassLineInSource(content, simpleClass, innerClass, methodName string) int {
 	lines := strings.Split(content, "\n")
+	innerDeclLine := -1
+	if strings.TrimSpace(innerClass) != "" {
+		reInner := regexp.MustCompile(`\b(?:class|interface|record|enum|object)\s+` + regexp.QuoteMeta(strings.TrimSpace(innerClass)) + `\b`)
+		for i, l := range lines {
+			if reInner.MatchString(l) {
+				innerDeclLine = i
+				break
+			}
+		}
+	}
 	trimmedMethod := strings.TrimSpace(methodName)
 	if trimmedMethod != "" && trimmedMethod != "<init>" && trimmedMethod != "<clinit>" {
 		reMethod := regexp.MustCompile(`\b` + regexp.QuoteMeta(trimmedMethod) + `\s*\(`)
-		for i, l := range lines {
-			trimmed := strings.TrimSpace(l)
-			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "import ") {
-				continue
+		searchMethod := func(start int) (int, bool) {
+			for i := start; i < len(lines); i++ {
+				trimmed := strings.TrimSpace(lines[i])
+				if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "import ") {
+					continue
+				}
+				if reMethod.MatchString(lines[i]) {
+					return i, true
+				}
 			}
-			if reMethod.MatchString(l) {
-				return i
+			return 0, false
+		}
+		if innerDeclLine >= 0 {
+			if idx, ok := searchMethod(innerDeclLine); ok {
+				return idx
 			}
 		}
+		if idx, ok := searchMethod(0); ok {
+			return idx
+		}
+	}
+	if innerDeclLine >= 0 {
+		return innerDeclLine
 	}
 	if strings.TrimSpace(simpleClass) != "" {
 		reClass := regexp.MustCompile(`\b(?:class|interface|record|enum|object)\s+` + regexp.QuoteMeta(simpleClass) + `\b`)

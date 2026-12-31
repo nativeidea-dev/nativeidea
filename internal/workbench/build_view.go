@@ -367,7 +367,7 @@ func (w *workbench) buildMessageView(cx *core.Scope, msg workspace.GoBuildMessag
 func (w *workbench) buildConsole(cx *core.Scope, tree *projectTree, session *goExecution) core.Node {
 	tr := locales.For(cx)
 	session.onSourceLink = func(link workspace.ConsoleSourceLink) {
-		w.openConsoleSourceLink(tree, session.config.WorkingDirectory, link)
+		w.openConsoleSourceLink(tree, consoleLinkModuleDir(session.config), link)
 	}
 	scroll := new(core.Ref)
 	hscroll := new(core.Ref)

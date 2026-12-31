@@ -603,28 +603,23 @@ func resolvePythonProjectFile(rootPath, workingDir, candidate string) (string, b
 	if err != nil {
 		realRoot = filepath.Clean(rootPath)
 	}
-	isExistingFile := func(rel string) bool {
-		info, statErr := os.Stat(filepath.Join(rootPath, filepath.FromSlash(rel)))
-		return statErr == nil && !info.IsDir()
-	}
 	tryRel := func(absPath string) (string, bool) {
 		clean := filepath.Clean(absPath)
-		if resolved, rErr := filepath.EvalSymlinks(clean); rErr == nil {
-			clean = resolved
+		resolved, rErr := filepath.EvalSymlinks(clean)
+		if rErr != nil {
+			return "", false
 		}
-		if rel, rErr := filepath.Rel(realRoot, clean); rErr == nil && filepath.IsLocal(rel) {
-			slash := filepath.ToSlash(rel)
-			if isExistingFile(slash) {
-				return slash, true
-			}
+		// Resolved symlink target must remain strictly inside realRoot; never fall back
+		// to the unresolved lexical path when a symlink escapes the project root.
+		rel, relErr := filepath.Rel(realRoot, resolved)
+		if relErr != nil || !filepath.IsLocal(rel) {
+			return "", false
 		}
-		if rel, rErr := filepath.Rel(filepath.Clean(rootPath), filepath.Clean(absPath)); rErr == nil && filepath.IsLocal(rel) {
-			slash := filepath.ToSlash(rel)
-			if isExistingFile(slash) {
-				return slash, true
-			}
+		info, statErr := os.Stat(resolved)
+		if statErr != nil || info.IsDir() {
+			return "", false
 		}
-		return "", false
+		return filepath.ToSlash(rel), true
 	}
 
 	if filepath.IsAbs(candidate) {

@@ -322,7 +322,7 @@ func (w *workbench) runSessionView(cx *core.Scope, tree *projectTree, session *g
 			}, icons.Pin, "", func() { session.pinned.Set(!session.pinned.Get()) }, nil, nil)),
 	}}
 	session.onSourceLink = func(link workspace.ConsoleSourceLink) {
-		w.openConsoleSourceLink(tree, session.config.WorkingDirectory, link)
+		w.openConsoleSourceLink(tree, consoleLinkModuleDir(session.config), link)
 	}
 	showTestTree := isTestExecutionConfig(session.config) ||
 		session.config.TypeID == "dotnet-test" ||

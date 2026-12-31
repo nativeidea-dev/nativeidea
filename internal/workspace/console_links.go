@@ -15,15 +15,19 @@ var (
 	// Matches JVM stack frames across Java, Kotlin, Scala, Groovy, Clojure:
 	//   at com.example.Foo.bar(Foo.java:42)
 	//   at com.example.Foo$Bar.baz(Foo.java:18)
+	//   at com.example.Foo$$Lambda$14/0x0000000800c01000.run(Unknown Source)
+	//   at com.example.Foo$$Lambda/0x0000000800c01000.run(Unknown Source)
 	//   at java.base/java.lang.String.valueOf(String.java:4215)
+	//   at java.base@21.0.2+13-LTS/java.lang.String.valueOf(String.java:4215)
 	//   at app//com.example.App.main(App.java:12)
 	//   at com.example.MainKt.main(Main.kt:15)
 	//   at com.example.Foo.bar(Unknown Source)
 	//   at com.example.Foo.bar(Native Method)
 	consoleJVMFrameRE = regexp.MustCompile(
 		`(?m)(?:^|[\t |])at[ \t]+` +
-			`(?:[A-Za-z0-9_.$@-]+(?:/[A-Za-z0-9_.$@-]*)?/)?` +
+			`(?:[A-Za-z0-9_.@+-]+(?:/[A-Za-z0-9_.@+-]*)?/)?` +
 			`([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*)` +
+			`(?:/(?:0x[0-9a-fA-F]+|\d+))?` +
 			`\.([A-Za-z_$<][A-Za-z0-9_$<>-]*)` +
 			`\(((?:[^\s:'"()\[\]<>]+\.(?:java|kt|kts|scala|groovy|clj)(?::\d+)?|Unknown Source|Native Method))\)`,
 	)
@@ -90,9 +94,11 @@ func ParseConsoleSourceLinks(line string) []ConsoleSourceLink {
 		hasFile := parenText != "Unknown Source" && parenText != "Native Method"
 		if hasFile {
 			if colon := strings.LastIndexByte(parenText, ':'); colon > 0 {
-				if num, err := strconv.Atoi(parenText[colon+1:]); err == nil && num > 0 {
+				if num, err := strconv.Atoi(parenText[colon+1:]); err == nil {
 					filePath = parenText[:colon]
-					lineNum = num
+					if num > 0 {
+						lineNum = num
+					}
 				} else {
 					filePath = parenText
 				}
