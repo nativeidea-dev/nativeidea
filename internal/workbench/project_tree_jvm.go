@@ -519,6 +519,28 @@ func (t *projectTree) isSubmoduleFolder(id string, layout workspace.JVMProjectLa
 	return ok
 }
 
+func isMavenOverriddenDefaultTarget(rel string, layout workspace.JVMProjectLayout) bool {
+	if rel == "" || len(layout.MavenOutputDirs) == 0 {
+		return false
+	}
+	for modRel, configuredOut := range layout.MavenOutputDirs {
+		if layout.Modules[modRel] != "maven" {
+			continue
+		}
+		defaultTarget := "target"
+		if modRel != "" {
+			defaultTarget = modRel + "/target"
+		}
+		if configuredOut == defaultTarget {
+			continue
+		}
+		if rel == defaultTarget || strings.HasPrefix(rel, defaultTarget+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *projectTree) isExcludedFolderOrInside(id string, layout workspace.JVMProjectLayout) bool {
 	if strings.HasPrefix(id, "\x00") || filepath.IsAbs(id) || id == "." {
 		return false
@@ -533,6 +555,9 @@ func (t *projectTree) isExcludedFolderOrInside(id string, layout workspace.JVMPr
 	_, role := layout.ContainingRootRole(rel)
 	if role == workspace.FolderRoleExcluded {
 		return true
+	}
+	if isMavenOverriddenDefaultTarget(rel, layout) {
+		return false
 	}
 	return t.root != nil && t.root.ExcludedPath(rel)
 }

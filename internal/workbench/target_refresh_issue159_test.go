@@ -1221,3 +1221,84 @@ func TestTargetDirVisibleExcludedSubdirInsideJVMSourceRootNotClassified(t *testi
 		t.Fatalf("isExcludedFolderOrInside(%q) = true, want false (generatedSource exception)", genFile)
 	}
 }
+
+func TestTargetDirVisibleMavenBuildOverrideRespectsCustomOutputDirExclusion(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFixture(t, root, "pom.xml", `<project>
+  <groupId>com.example</groupId>
+  <artifactId>custom-build-dir</artifactId>
+  <version>1.0.0</version>
+  <build>
+    <directory>dist-out</directory>
+  </build>
+</project>
+`)
+	writeSearchFixture(t, root, "src/main/java/com/example/Visible.java", "package com.example;\npublic class Visible {}\n")
+	writeSearchFixture(t, root, "src/main/java/target/Hidden.java", "package target;\npublic class Hidden {}\n")
+	writeSearchFixture(t, root, "target/Legacy.java", "public class Legacy {}\n")
+	writeSearchFixture(t, root, "dist-out/classes/Built.java", "public class Built {}\n")
+
+	var w *workbench
+	app := startWelcomeFixture(t, func(value *workbench) {
+		w = value
+		openTrustedFixture(t, w, root)
+	})
+	app.WaitFor("id:folder-entries >> text:pom.xml", uiWait)
+
+	app.WaitUntil(uiWait, func() bool {
+		var ready bool
+		readOnUI(app, func() bool {
+			layout := w.project.Get().jvmLayout.Get()
+			ready = layout.MavenOutputDirs[""] == "dist-out"
+			return true
+		})
+		return ready
+	})
+
+	readOnUI(app, func() bool {
+		tree := w.project.Get()
+		layout := tree.jvmLayout.Get()
+		if icon, _ := tree.projectTreeJVMIcon("target/", true, layout); icon != "" {
+			t.Fatalf("with custom <build><directory>dist-out, target/ icon = %q, want plain folder (\"\")", icon)
+		}
+		if tree.isExcludedFolderOrInside("target/", layout) {
+			t.Fatal("with custom <build><directory>dist-out, target/ should not be excluded")
+		}
+		if icon, dimmed := tree.projectTreeJVMIcon("dist-out/", true, layout); icon != icons.ExcludeRoot || !dimmed {
+			t.Fatalf("dist-out/ icon = (%q, dimmed=%v), want (%q, true)", icon, dimmed, icons.ExcludeRoot)
+		}
+		if !tree.isExcludedFolderOrInside("dist-out/classes/Built.java", layout) {
+			t.Fatal("dist-out/classes/Built.java should be treated as excluded")
+		}
+		if !tree.isExcludedFolderOrInside("src/main/java/target/Hidden.java", layout) {
+			t.Fatal("nested excluded folder src/main/java/target/Hidden.java should remain excluded")
+		}
+		tree.enqueueJavaClassification([]string{
+			"dist-out/classes/Built.java",
+			"src/main/java/target/Hidden.java",
+			"src/main/java/com/example/Visible.java",
+		})
+		return true
+	})
+
+	app.WaitUntil(uiWait, func() bool {
+		var loaded bool
+		readOnUI(app, func() bool {
+			loaded = w.project.Get().jvmFiles["src/main/java/com/example/Visible.java"].loaded
+			return true
+		})
+		return loaded
+	})
+	app.Settle()
+
+	readOnUI(app, func() bool {
+		tree := w.project.Get()
+		if tree.jvmFiles["dist-out/classes/Built.java"].loaded {
+			t.Fatal("dist-out/classes/Built.java was unexpectedly classified")
+		}
+		if tree.jvmFiles["src/main/java/target/Hidden.java"].loaded {
+			t.Fatal("src/main/java/target/Hidden.java was unexpectedly classified")
+		}
+		return true
+	})
+}
