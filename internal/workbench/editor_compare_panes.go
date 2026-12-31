@@ -135,7 +135,7 @@ func (p *comparisonView) pane(cx *core.Scope, side int, name string, unified boo
 					if focused.Get() {
 						activeNumber = color["currentLineNumber"]
 					}
-					return baseeditor.Styles{Gutter: core.Style{Background: core.Transparent},
+					return baseeditor.Styles{Gutter: core.Style{Background: p.w.resolvedEditorGutterBackground(cx, sourceLanguage.Get())},
 						LineNumber:       core.Style{Color: color["gutter"], FontSize: max(size-1, 1)},
 						ActiveLineNumber: core.Style{Color: activeNumber},
 						Content:          core.Style{Color: color["editorText"], FontWeight: core.FontWeight(font.MainWeight), FontFeatures: font.fontFeatures(), Padding: core.Edges{Left: 1}},
@@ -154,6 +154,13 @@ func (p *comparisonView) pane(cx *core.Scope, side int, name string, unified boo
 						p.scrollRefs[side].Set(nil)
 					}
 				})
+				if content, ok := scroll.Children[0].(core.View); ok && len(content.Children) == 2 {
+					if gutter, ok := content.Children[0].(core.View); ok {
+						gutter.TestID = "comparison.gutter." + name
+						content.Children[0] = gutter
+						scroll.Children[0] = content
+					}
+				}
 				if name == "left" {
 					gutterWidth = comparisonPlaceRightGutter(&scroll)
 				}
@@ -318,7 +325,7 @@ func (p *comparisonView) wrapPaneWithBlame(cx *core.Scope, side int, name string
 					m := metricsMemo.Get()
 					return core.Style{
 						Width:       core.Pt(m.layout.totalWidth),
-						Background:  role(cx, "editorSurface")(),
+						Background:  p.w.resolvedEditorGutterBackground(cx, p.sources.Get()[side].language),
 						Borders:     core.Edges{Right: 1},
 						BorderColor: role(cx, "editorGutterBorder")(),
 					}
@@ -391,7 +398,8 @@ func (p *comparisonView) wrapPaneWithBlame(cx *core.Scope, side int, name string
 								LineHeight: lineHeight,
 							},
 							StyleFunc: func() core.Style {
-								bg, _ := gitAnnotationRowColorOnSurface(ageIdx, l, opts.ColorMode, role(cx, "editorSurface")())
+								gutterBg := p.w.resolvedEditorGutterBackground(cx, p.sources.Get()[side].language)
+								bg, _ := gitAnnotationRowColorOnSurface(ageIdx, l, opts.ColorMode, gutterBg)
 								return core.Style{Background: bg, Color: role(cx, "secondary")()}
 							},
 							Children: cells,

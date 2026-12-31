@@ -33,6 +33,9 @@ func (w *workbench) resolvedEditorCanvasBackground(cx *core.Scope, language stri
 		bg = p.Surface
 	}
 	if scheme, ok := w.customEditorColorSchemes.Get()[w.editorColorSchemeID.Get()]; ok {
+		if surface, exists := scheme.Colors["editorSurface"]; exists && surface != 0 {
+			bg = surface
+		}
 		if attribute, found := editorSchemeAttributeFor(normalizeImportedEditorScheme(scheme), "editorText", language); found && attribute.HasBackground {
 			bg = attribute.Background
 		}

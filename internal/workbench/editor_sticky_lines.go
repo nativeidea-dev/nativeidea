@@ -119,8 +119,15 @@ func (w *workbench) editorStickyLines(cx *core.Scope, b *buffer) core.Node {
 							w.jumpTo(b, p, true)
 						},
 						Children: []core.Node{
-							core.Text{MaxLines: 1, ContentFunc: func() string { return strconv.Itoa(get().line + 1) },
-								Style: core.Style{Width: core.Pt(54), Padding: core.Edges{Left: 12}, LineHeight: codeLine, Color: core.ThemeColor("currentLineNumber")},
+							core.Text{TestID: id + "-gutter", MaxLines: 1, ContentFunc: func() string { return strconv.Itoa(get().line + 1) },
+								Style: core.Style{Width: core.Pt(54), Height: core.Pt(codeLine), Padding: core.Edges{Left: 12}, LineHeight: codeLine, Color: core.ThemeColor("currentLineNumber")},
+								StyleFunc: func() core.Style {
+									return core.Style{
+										Background:  w.resolvedEditorGutterBackground(cx, editorLanguage(b.fileType)),
+										Borders:     core.Edges{Right: 1},
+										BorderColor: role(cx, "editorGutterBorder")(),
+									}
+								},
 							},
 							core.Text{Ref: &textRef, ContentFunc: func() string { return get().text }, MaxLines: 1,
 								Style: fill.Merge(core.Style{Padding: core.Edges{Left: 4}, LineHeight: codeLine, Color: core.ThemeColor("editorText")}),

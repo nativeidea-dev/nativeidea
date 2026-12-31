@@ -101,6 +101,7 @@ type mergeConnectorGeom struct {
 }
 
 type gitMergePanes struct {
+	w           *workbench
 	s           *gitMergeSession
 	draft       *merge.Draft
 	refs        [4]baseeditor.Ref
@@ -121,6 +122,7 @@ var mergePaneOrder = [...]merge.Version{merge.Yours, merge.Result, merge.Theirs}
 func (w *workbench) gitTextMerge(cx *core.Scope, s *gitMergeSession, c *gitMergeContent, tab *buffer) core.Node {
 	tr := locales.For(cx)
 	p := &gitMergePanes{
+		w:         w,
 		s:         s,
 		draft:     c.draft,
 		active:    core.NewSignal(cx, -1),
@@ -288,24 +290,30 @@ func (w *workbench) gitMergePane(cx *core.Scope, p *gitMergePanes, side merge.Ve
 	} else {
 		initialText = p.draft.Original[side]
 	}
+	lang := editorLanguage(w.detectFileType(p.s.path, ""))
+	paneFocused := core.NewSignal(cx, false)
 	source := p.mountEditor(side, editor.Editor{
 		TestID: testID, Label: name, Ref: &p.refs[side], Value: func() string { return p.indexes[side]().Text },
 		Language: filepath.Base(p.s.path), FontFamily: codeFont, LineHeight: codeLine, FontSize: bodySize,
 		Style: fill, NoFolding: true, NoHighlighting: len(initialText) > 1<<20, ReadOnly: side != merge.Result,
+		OnFocus: func() { paneFocused.Set(true) },
+		OnBlur:  func() { paneFocused.Set(false) },
 		StyleFunc: func() core.Style {
-			bg := role(cx, "editorSurface")()
-			if bg == 0 {
-				bg = cx.Palette().Surface
-			}
-			return core.Style{Background: bg}
+			return core.Style{Background: w.resolvedEditorCanvasBackground(cx, lang)}
 		},
 		StylesFunc: func() baseeditor.Styles {
 			c := cx.Palette().Colors
+			activeLine := core.Transparent
+			activeNumber := c["gutter"]
+			if paneFocused.Get() {
+				activeLine = c["currentLine"]
+				activeNumber = c["currentLineNumber"]
+			}
 			return baseeditor.Styles{
-				Gutter:           core.Style{Color: c["gutter"], Background: core.Transparent},
+				Gutter:           core.Style{Color: c["gutter"], Background: w.resolvedEditorGutterBackground(cx, lang)},
 				LineNumber:       core.Style{Color: c["gutter"]},
-				ActiveLineNumber: core.Style{Color: c["currentLineNumber"]},
-				ActiveLine:       core.Style{Background: c["currentLine"]},
+				ActiveLineNumber: core.Style{Color: activeNumber},
+				ActiveLine:       core.Style{Background: activeLine},
 				Content:          core.Style{Color: c["editorText"]},
 				Caret:            core.Style{Background: c["caret"]},
 				Selection:        core.Style{Background: c["editorSelection"]},

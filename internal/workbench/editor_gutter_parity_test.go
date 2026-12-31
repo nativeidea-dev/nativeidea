@@ -6,6 +6,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestEditorGutterBackgroundParityBuiltInThemes(t *testing.T) {
@@ -260,4 +261,152 @@ func TestEditorSplitGutterParityAndFocusCaretRow(t *testing.T) {
 	if diffGutterBg != 0 && diffGutterBg != core.Transparent {
 		t.Fatalf("gitDiffStyles.Gutter.Background = %#08x, want transparent/unset", uint32(diffGutterBg))
 	}
+}
+
+func twoToneTestICLS(t *testing.T) (string, importedEditorScheme) {
+	t.Helper()
+	const xmlSrc = `<scheme name="TwoToneAux" parent_scheme="Darcula">
+  <colors><option name="GUTTER_BACKGROUND" value="2b2d30"/></colors>
+  <attributes><option name="TEXT"><value><option name="FOREGROUND" value="bcbec4"/><option name="BACKGROUND" value="1e1f22"/></value></option></attributes>
+</scheme>`
+	id, scheme, _, err := parseIdeaEditorScheme([]byte(xmlSrc), "TwoToneAux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, scheme
+}
+
+func TestEditorStickyLinesGutterBackgroundParity(t *testing.T) {
+	root := t.TempDir()
+	source := "package main\n\nfunc work(flag bool) {\n\tif flag {\n" +
+		strings.Repeat("\t\tprintln(\"fixture\")\n", 90) + "\t}\n}\n"
+	writeSearchFixture(t, root, "main.go", source)
+
+	var wb *workbench
+	app := startLocalProjectWithWorkbench(t, root, func(w *workbench) { wb = w })
+	app.Post(func() { wb.setAppearance(islandsDark) })
+	app.DoublePress("id:folder-entries >> text:main.go")
+	app.WaitFor("id:document-editor", uiWait)
+	app.Press("id:goto-line.status")
+	app.Clear("id:goto-line.coordinates")
+	app.Type("id:goto-line.coordinates", "65")
+	app.Submit("id:goto-line.coordinates")
+	app.WaitFor("id:editor-sticky-lines", uiWait)
+	app.WaitFor("id:editor-sticky-gutter >> nth=0", uiWait)
+	app.WaitFor("id:editor-sticky-gutter >> nth=1", uiWait)
+
+	// Built-in Islands Dark: sticky lines canvas and sticky gutter cells match 1:1.
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:editor-sticky-lines").Style.Background == core.RGB(0x191a1c) &&
+			app.Find("id:editor-sticky-gutter >> nth=0").Style.Background == core.RGB(0x191a1c) &&
+			app.Find("id:editor-sticky-gutter >> nth=1").Style.Background == core.RGB(0x191a1c)
+	})
+
+	// Built-in Islands Light: sticky lines canvas and sticky gutter cells match 1:1.
+	app.Post(func() { wb.setAppearance(islandsLight) })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:editor-sticky-lines").Style.Background == core.RGB(0xffffff) &&
+			app.Find("id:editor-sticky-gutter >> nth=0").Style.Background == core.RGB(0xffffff) &&
+			app.Find("id:editor-sticky-gutter >> nth=1").Style.Background == core.RGB(0xffffff)
+	})
+
+	// Custom two-tone .icls: sticky lines canvas uses TEXT.BACKGROUND and gutter cells use GUTTER_BACKGROUND.
+	id, scheme := twoToneTestICLS(t)
+	app.Post(func() {
+		_ = wb.customEditorColorSchemes.Set(map[string]importedEditorScheme{id: scheme})
+		_ = wb.editorColorSchemeID.Set(id)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:editor-sticky-lines").Style.Background == core.RGB(0x1e1f22) &&
+			app.Find("id:editor-sticky-gutter >> nth=0").Style.Background == core.RGB(0x2b2d30) &&
+			app.Find("id:editor-sticky-gutter >> nth=1").Style.Background == core.RGB(0x2b2d30)
+	})
+}
+
+func TestEditorCompareGutterBackgroundParity(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("the selected file fixture uses the headless picker")
+	}
+	app, wb, _, other := comparisonFixture(t)
+	app.PickFiles = func(nsgotest.FilePick) []core.File { return []core.File{{Path: other}} }
+	app.Press("id:folder-entries >> text:note.txt")
+	app.Key("mod+d")
+	app.WaitFor("id:comparison.editor.left", uiWait)
+	app.WaitFor("id:comparison.editor.right", uiWait)
+	app.WaitFor("id:comparison.gutter.left", uiWait)
+	app.WaitFor("id:comparison.gutter.right", uiWait)
+
+	// Built-in Islands Dark: both compare panes and gutters match 1:1.
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:comparison.editor.left").Style.Background == core.RGB(0x191a1c) &&
+			app.Find("id:comparison.gutter.left").Style.Background == core.RGB(0x191a1c) &&
+			app.Find("id:comparison.editor.right").Style.Background == core.RGB(0x191a1c) &&
+			app.Find("id:comparison.gutter.right").Style.Background == core.RGB(0x191a1c)
+	})
+
+	// Custom two-tone .icls: compare canvases use TEXT.BACKGROUND and gutters use GUTTER_BACKGROUND.
+	id, scheme := twoToneTestICLS(t)
+	app.Post(func() {
+		_ = wb.customEditorColorSchemes.Set(map[string]importedEditorScheme{id: scheme})
+		_ = wb.editorColorSchemeID.Set(id)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:comparison.editor.left").Style.Background == core.RGB(0x1e1f22) &&
+			app.Find("id:comparison.gutter.left").Style.Background == core.RGB(0x2b2d30) &&
+			app.Find("id:comparison.editor.right").Style.Background == core.RGB(0x1e1f22) &&
+			app.Find("id:comparison.gutter.right").Style.Background == core.RGB(0x2b2d30)
+	})
+}
+
+func TestGitMergeThreeWayGutterBackgroundParity(t *testing.T) {
+	root := gitMergeConnectorFixture(t)
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		wb = newWorkbench(cx)
+		wb.appearance.Set(islandsDark)
+		openTrustedFixture(t, wb, root)
+		return wb.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Locale: "en", Idiom: core.IdiomDesktop}), nsgotest.Size(1200, 760))
+
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Resolve Conflicts…")
+	app.WaitFor("id:git-conflicts.files >> text:merge_long.txt", uiWait)
+	app.Press("id:git-conflicts.merge")
+	app.WaitFor("id:git-merge.yours.gutter", uiWait)
+	app.WaitFor("id:git-merge.result.gutter", uiWait)
+	app.WaitFor("id:git-merge.theirs.gutter", uiWait)
+	app.WaitFor("id:git-merge.result.resolve-gutter", uiWait)
+
+	// Built-in Islands Dark: all three merge canvases, gutters, and resolve gutter match 1:1.
+	app.WaitUntil(uiWait, func() bool {
+		want := core.RGB(0x191a1c)
+		return app.Find("id:git-merge.yours").Style.Background == want &&
+			app.Find("id:git-merge.yours.gutter").Style.Background == want &&
+			app.Find("id:git-merge.result").Style.Background == want &&
+			app.Find("id:git-merge.result.gutter").Style.Background == want &&
+			app.Find("id:git-merge.result.resolve-gutter").Style.Background == want &&
+			app.Find("id:git-merge.theirs").Style.Background == want &&
+			app.Find("id:git-merge.theirs.gutter").Style.Background == want
+	})
+
+	// Custom two-tone .icls: merge canvases use TEXT.BACKGROUND and all gutters use GUTTER_BACKGROUND.
+	id, scheme := twoToneTestICLS(t)
+	app.Post(func() {
+		_ = wb.customEditorColorSchemes.Set(map[string]importedEditorScheme{id: scheme})
+		_ = wb.editorColorSchemeID.Set(id)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		wantCanvas := core.RGB(0x1e1f22)
+		wantGutter := core.RGB(0x2b2d30)
+		return app.Find("id:git-merge.yours").Style.Background == wantCanvas &&
+			app.Find("id:git-merge.yours.gutter").Style.Background == wantGutter &&
+			app.Find("id:git-merge.result").Style.Background == wantCanvas &&
+			app.Find("id:git-merge.result.gutter").Style.Background == wantGutter &&
+			app.Find("id:git-merge.result.resolve-gutter").Style.Background == wantGutter &&
+			app.Find("id:git-merge.theirs").Style.Background == wantCanvas &&
+			app.Find("id:git-merge.theirs.gutter").Style.Background == wantGutter
+	})
 }
