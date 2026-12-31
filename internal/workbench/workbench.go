@@ -85,6 +85,8 @@ type buffer struct {
 	group                      *editorGroup
 	project                    *projectTree
 	content                    *core.Holder
+	contentRev                 *core.Signal[uint64]
+	contentEvicted             bool
 	ref                        baseeditor.Ref
 	editorMounted              bool
 	scrollRef                  *core.Signal[*core.Ref]

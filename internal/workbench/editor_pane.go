@@ -41,6 +41,13 @@ func (w *workbench) editorPane(cx *core.Scope, group *editorGroup) core.Node {
 			if b == nil {
 				return nil
 			}
+			if b.contentRev != nil {
+				b.contentRev.Get()
+			}
+			if b.contentEvicted && b.project != nil && w.project.GetUntracked() != b.project && w.project.Get() != b.project {
+				return nil
+			}
+			b.contentEvicted = false
 			return core.View{
 				Style: fill,
 				Children: []core.Node{
@@ -443,6 +450,10 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		}
 		focused := b.editorFocus
 		b.editorMounted = true
+		b.contentEvicted = false
+		if b.document != nil && w.activeUndoOwner(b) == nil {
+			b.document.undoOwner = b
+		}
 		cx.Cleanup(func() {
 			b.editorMounted = false
 			focused.Set(false)

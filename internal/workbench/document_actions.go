@@ -256,8 +256,8 @@ func (w *workbench) writeDocument(b *buffer, asCopy, automatic bool, done func(b
 					b.message.Set(locales.LocalHistoryUnavailable(w.cx, w.reason(historyErr)))
 				}
 				if formatted != text && b.version.Get() == version && b.text == text {
-					owner := b.undoOwner
-					if owner == nil || owner.owner.disposed {
+					owner := w.activeUndoOwner(b)
+					if owner == nil {
 						owner = b
 					}
 					_ = w.applyBufferEdits(owner, []editor.Edit{editorReplacement(text, formatted)})

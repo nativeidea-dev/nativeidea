@@ -883,24 +883,15 @@ func (w *workbench) applyBufferReplacement(tab *buffer, updated string) {
 	if tab == nil {
 		return
 	}
-	owner := tab.undoOwner
-	if owner == nil || owner.owner.disposed {
+	owner := w.activeUndoOwner(tab)
+	if owner == nil {
 		owner = tab
 	}
 	before := owner.text
 	if before == updated {
 		return
 	}
-	edit := editorReplacement(before, updated)
-	owner.ref.Edit([]editor.Edit{edit})
-	if actual := owner.ref.Value(); actual == updated {
-		w.editorChanged(owner, actual)
-		return
-	}
-	// When the buffer is not currently mounted in an active editor view, sync the
-	// document state directly and reload so the next mount displays updated text.
-	w.editorChanged(owner, updated)
-	owner.reload.Update(func(n uint64) uint64 { return n + 1 })
+	_ = w.applyBufferEdits(owner, []editor.Edit{editorReplacement(before, updated)})
 }
 
 func (w *workbench) applyDependencyExclusion(

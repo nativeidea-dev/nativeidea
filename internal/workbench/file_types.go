@@ -105,24 +105,21 @@ func (w *workbench) refreshEditorTabs(changed func(*buffer) bool) {
 				}
 				next := w.newTab(group, tab.document, tab.preview.Get(), tab.pinned.Get())
 				next.caret.Set(tab.caret.Get())
-				next.initialView = tab.initialView
-				if next.initialView == nil {
-					next.initialView = &editorViewState{Selections: tab.ref.Selections(), Scroll: tab.ref.ScrollOffset()}
-				}
-				if tab.fileType == next.fileType {
-					next.initialView.Folds = tab.ref.Folds()
-					if tab.markdown != nil && next.markdown != nil {
-						next.markdown.mode.Set(tab.markdown.mode.Get())
-						next.markdown.zoom.Set(tab.markdown.zoom.Get())
-						next.markdown.preferPreview.Set(tab.markdown.preferPreview.Get())
-						scroll := tab.markdown.offset
-						next.markdown.restoreOffset = &scroll
-					}
+				next.initialView = cloneEditorViewState(tab, tab.fileType == next.fileType)
+				if tab.fileType == next.fileType && tab.markdown != nil && next.markdown != nil {
+					next.markdown.mode.Set(tab.markdown.mode.Get())
+					next.markdown.zoom.Set(tab.markdown.zoom.Get())
+					next.markdown.preferPreview.Set(tab.markdown.preferPreview.Get())
+					scroll := tab.markdown.offset
+					next.markdown.restoreOffset = &scroll
 				}
 				next.fontZoom = tab.fontZoom
 				next.used = tab.used
 				tabs[i] = next
 				// The detached editor keeps the shared document's native undo history.
+				if tab == tab.undoOwner && !tab.isEditorMounted() {
+					tab.undoOwner = next
+				}
 				if tab != tab.undoOwner {
 					tab.content.Dispose()
 				}

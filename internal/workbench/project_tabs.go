@@ -362,6 +362,21 @@ func (w *workbench) disposeProjectTree(tree *projectTree) {
 	}
 	tree.terminals.dispose()
 	tree.pythonConsole.dispose()
+	if tree.javaHierarchy != nil {
+		tree.javaHierarchy.Reset()
+	}
+	if tree.springIndex != nil {
+		tree.springIndex.Reset()
+	}
+	clear(tree.dirs)
+	clear(tree.compactAliases)
+	clear(tree.externalDirs)
+	clear(tree.jarEntries)
+	clear(tree.jvmFiles)
+	clear(tree.jvmPending)
+	clear(tree.jvmVersions)
+	clear(tree.lspMarkerCache)
+	scheduleOSMemoryRelease(true)
 }
 
 func (w *workbench) disposeProjectTab(tab *projectTab) {
@@ -503,6 +518,7 @@ func (w *workbench) switchProjectTab(target *projectTab) {
 		}
 		w.applyProjectTab(target)
 	})
+	w.evictInactiveEditorHolders(maxMountedInactiveTabs)
 	if target.pane == "editor" && target.group != nil && target.group.active.GetUntracked() != nil {
 		w.focusActiveEditor()
 	}
