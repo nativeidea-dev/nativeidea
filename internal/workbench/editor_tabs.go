@@ -221,6 +221,7 @@ func (w *workbench) openEditor(root *workspace.Folder, path string, open editorO
 		w.openProfileSnapshot(project, path)
 		return
 	}
+	w.cancelSourceNavigationLookup()
 	w.request++
 	request := w.request
 	g := w.group.Get()
@@ -550,6 +551,7 @@ func (w *workbench) activateTab(b *buffer, focus bool) {
 		w.beginEditorFocusTransfer(b)
 	}
 	alreadyActive := w.group.Get() == b.group && b.group.active.Get() == b
+	w.cancelSourceNavigationLookup()
 	w.request++
 	w.tabUse++
 	b.used = w.tabUse

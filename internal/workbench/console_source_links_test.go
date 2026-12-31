@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -276,6 +277,60 @@ func TestConsoleExternalJDKSrcZipFallback(t *testing.T) {
 	if miss, _, _ := resolveExternalJavaClassSource(context.Background(), jdkDir, nil, "com.missing.GhostException", "", "", true); miss != "" {
 		t.Fatalf("missing external class returned %q, want empty", miss)
 	}
+
+	// 3. Leading-slash / Windows-drive entries must NEVER match or shadow valid relative entries,
+	//    and >4 MiB zip entries must be rejected cleanly.
+	strictZipPath := filepath.Join(t.TempDir(), "strict.zip")
+	sf, err := os.Create(strictZipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	szw := zip.NewWriter(sf)
+	for _, entry := range []struct {
+		name string
+		body []byte
+	}{
+		{"/p/OnlyBad.java", []byte("public class OnlyBad {}\n")},
+		{"/java.base/p/OnlyBadMod.java", []byte("public class OnlyBadMod {}\n")},
+		{"C:/p/OnlyDrive.java", []byte("public class OnlyDrive {}\n")},
+		{"/p/Outer.java", []byte("public class Outer {}\n")},
+		{"p/Outer.java", []byte("package p;\n\n\npublic class Outer {}\n")},
+		{"/java.base/p/ModOuter.java", []byte("public class ModOuter {}\n")},
+		{"java.base/p/ModOuter.java", []byte("package p;\n\npublic class ModOuter {}\n")},
+		{"p/TooLarge.java", bytes.Repeat([]byte(" "), workspace.MaxJarEntryReadBytes+1)},
+	} {
+		ew, cErr := szw.Create(entry.name)
+		if cErr != nil {
+			t.Fatal(cErr)
+		}
+		if _, wErr := ew.Write(entry.body); wErr != nil {
+			t.Fatal(wErr)
+		}
+	}
+	if err := szw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sf.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, fqcn := range []string{"p.OnlyBad", "p.OnlyBadMod", "p.OnlyDrive"} {
+		if got, _, _ := resolveExternalJavaClassSource(context.Background(), "", []string{strictZipPath}, fqcn, "", "", true); got != "" {
+			t.Fatalf("unsafe archive entry for %s must be rejected, got %q", fqcn, got)
+		}
+	}
+	if got, _, ln := resolveExternalJavaClassSource(context.Background(), "", []string{strictZipPath}, "p.Outer", "", "", true); got != strictZipPath+"!/p/Outer.java" || ln != 3 {
+		t.Fatalf("p.Outer = (%q, %d), want (%q, 3) (must not be shadowed by /p/Outer.java)", got, ln, strictZipPath+"!/p/Outer.java")
+	}
+	if got, _, ln := resolveExternalJavaClassSource(context.Background(), "", []string{strictZipPath}, "p.ModOuter", "", "", true); got != strictZipPath+"!/java.base/p/ModOuter.java" || ln != 2 {
+		t.Fatalf("p.ModOuter = (%q, %d), want (%q, 2) (must not be shadowed by /java.base/p/ModOuter.java)", got, ln, strictZipPath+"!/java.base/p/ModOuter.java")
+	}
+	if got, _, _ := resolveExternalJavaClassSource(context.Background(), "", []string{strictZipPath}, "p.TooLarge", "", "", false); got != "" {
+		t.Fatalf(">4 MiB archive entry (needLine=false) must be rejected, got %q", got)
+	}
+	if got, _, _ := resolveExternalJavaClassSource(context.Background(), "", []string{strictZipPath}, "p.TooLarge", "", "", true); got != "" {
+		t.Fatalf(">4 MiB archive entry (needLine=true) must be rejected, got %q", got)
+	}
 }
 
 func TestResolvePythonProjectFileSymlinkEscape(t *testing.T) {
@@ -352,6 +407,93 @@ func TestResolveInnerClassAndInnerExceptionLineTargeting(t *testing.T) {
 	if rel != "src/main/java/com/example/Outer.java" || line != 2 {
 		t.Fatalf("Outer$$Lambda$14 = (%q, %d), want (src/main/java/com/example/Outer.java, 2)", rel, line)
 	}
+
+	// needLine=false skips scanning the source file and returns line 0.
+	rel, line = resolveJavaClassSourceFileWithOptions(context.Background(), root, "", "com.example.Outer$Inner", "run", "Outer.java", false)
+	if rel != "src/main/java/com/example/Outer.java" || line != 0 {
+		t.Fatalf("needLine=false = (%q, %d), want (src/main/java/com/example/Outer.java, 0)", rel, line)
+	}
+}
+
+func TestConsoleSourceLinkScopedNestedClassChainCommentsAndMethodCalls(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFixture(t, root, "src/main/java/com/example/NestedOuter.java", strings.Join([]string{
+		"package com.example;",                 // 0
+		"",                                     // 1
+		"public class NestedOuter {",           // 2
+		"    // class Inner {",                 // 3
+		"    /* public static class Inner { }", // 4
+		"       public void target() {} */",    // 5
+		"    private final String s = \"class Inner {}\";", // 6
+		"    private final int init = target();",           // 7
+		"",                                                 // 8
+		"    public void caller() {",                       // 9
+		"        // target();",                             // 10
+		"        target();",                                // 11
+		"        this.target();",                           // 12
+		"    }",                                            // 13
+		"",                                                 // 14
+		"    public static class A {",                      // 15
+		"        public static class OopsException extends RuntimeException {", // 16
+		"            public void boom() {}",                                    // 17
+		"        }",                                                            // 18
+		"    }",                                                                // 19
+		"",                                                                     // 20
+		"    public static class B {",                                          // 21
+		"        public static class OopsException extends RuntimeException {", // 22
+		"            public void boom() {}",                                    // 23
+		"        }",                                                            // 24
+		"    }",                                                                // 25
+		"",                                                                     // 26
+		"    public static class Inner {",                                      // 27
+		"        public void helper() { work(); }", // 28
+		"        public void work() {}",            // 29
+		"    }",                                    // 30
+		"",                                         // 31
+		"    public @interface Tag {",              // 32
+		"        String value() default \"\";",     // 33
+		"    }",                                    // 34
+		"",                                         // 35
+		"    public record Point(int x, int y) {",    // 36
+		"        public int sum() { return x + y; }", // 37
+		"    }",                     // 38
+		"",                          // 39
+		"    public int target() {", // 40
+		"        return 1;",         // 41
+		"    }",                     // 42
+		"}",                         // 43
+		"",
+	}, "\n"))
+
+	cases := []struct {
+		name     string
+		fqcn     string
+		method   string
+		wantLine int
+	}{
+		{name: "Outer$A$OopsException declaration", fqcn: "com.example.NestedOuter$A$OopsException", wantLine: 16},
+		{name: "Outer$A$OopsException method", fqcn: "com.example.NestedOuter$A$OopsException", method: "boom", wantLine: 17},
+		{name: "Outer$B$OopsException declaration", fqcn: "com.example.NestedOuter$B$OopsException", wantLine: 22},
+		{name: "Outer$B$OopsException method", fqcn: "com.example.NestedOuter$B$OopsException", method: "boom", wantLine: 23},
+		{name: "comment and string class Inner skipped", fqcn: "com.example.NestedOuter$Inner", wantLine: 27},
+		{name: "method call before declaration in Inner", fqcn: "com.example.NestedOuter$Inner", method: "work", wantLine: 29},
+		{name: "method call and field init before declaration in Outer", fqcn: "com.example.NestedOuter", method: "target", wantLine: 40},
+		{name: "missing method in Inner stays at Inner decl (no sibling/outer leak)", fqcn: "com.example.NestedOuter$Inner", method: "target", wantLine: 27},
+		{name: "nested @interface declaration", fqcn: "com.example.NestedOuter$Tag", wantLine: 32},
+		{name: "nested @interface default method", fqcn: "com.example.NestedOuter$Tag", method: "value", wantLine: 33},
+		{name: "nested record declaration", fqcn: "com.example.NestedOuter$Point", wantLine: 36},
+		{name: "nested record method", fqcn: "com.example.NestedOuter$Point", method: "sum", wantLine: 37},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rel, line := resolveJavaClassSourceFile(context.Background(), root, "", tc.fqcn, tc.method)
+			if rel != "src/main/java/com/example/NestedOuter.java" || line != tc.wantLine {
+				t.Fatalf("resolveJavaClassSourceFile(%q, %q) = (%q, %d), want (src/main/java/com/example/NestedOuter.java, %d)",
+					tc.fqcn, tc.method, rel, line, tc.wantLine)
+			}
+		})
+	}
 }
 
 func TestConsoleSourceLinkPrefersModuleDirOverWorkingDir(t *testing.T) {
@@ -401,6 +543,98 @@ func TestConsoleSourceLinkPrefersModuleDirOverWorkingDir(t *testing.T) {
 			return
 		}
 		runSession.onSourceLink(link)
+	})
+	waitActiveEditorAt(t, app, w, "module-b/src/main/java/com/example/SharedApp.java", 2)
+}
+
+func TestConsoleLinkExplicitRootModuleAndTomcatModuleDir(t *testing.T) {
+	if got := consoleLinkModuleDir(goRunConfig{ModuleDir: ".", WorkingDirectory: "module-b"}); got != "." {
+		t.Fatalf("consoleLinkModuleDir(ModuleDir='.', WorkingDirectory='module-b') = %q, want '.'", got)
+	}
+	if got := consoleLinkModuleDir(goRunConfig{ModuleDir: "  ", WorkingDirectory: "module-b"}); got != "module-b" {
+		t.Fatalf("consoleLinkModuleDir(ModuleDir='', WorkingDirectory='module-b') = %q, want 'module-b'", got)
+	}
+
+	root := t.TempDir()
+	writeSearchFixture(t, root, "src/main/java/com/example/SharedApp.java", "package com.example;\npublic class SharedApp {\n    void run() {}\n}\n")
+	writeSearchFixture(t, root, "module-b/src/main/java/com/example/SharedApp.java", "package com.example;\npublic class SharedApp {\n    void run() {}\n}\n")
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	// 1. Explicit root module "." with WorkingDirectory="module-b" must resolve root src/main/java.
+	var runSession *goExecution
+	app.Post(func() {
+		tree := w.project.Get()
+		runSession = &goExecution{
+			config: goRunConfig{
+				ID:               "java:root-mod",
+				Name:             "SharedApp (root)",
+				TypeID:           "java-application",
+				ModuleDir:        ".",
+				WorkingDirectory: "module-b",
+			},
+			executionConsole: newExecutionConsole(w.cx),
+			active:           core.NewSignal(w.cx, false),
+			failed:           core.NewSignal(w.cx, true),
+			pinned:           core.NewSignal(w.cx, false),
+			status:           core.NewSignal(w.cx, ""),
+			change:           core.NewSignal(w.cx, uint64(0)),
+			selectedTest:     core.NewSignal(w.cx, ""),
+			tests:            make(map[string]*goTestResult),
+			build:            core.NewSignal(w.cx, (*goBuildResult)(nil)),
+		}
+		tree.executions.tabs.Set([]*goExecution{runSession})
+		tree.executions.run.Set(runSession)
+		tree.docks.show(runPaneID)
+	})
+	app.WaitFor("id:run-output", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		var wired bool
+		app.Post(func() { wired = runSession != nil && runSession.onSourceLink != nil })
+		app.Settle()
+		return wired
+	})
+	app.Post(func() {
+		link, _ := workspace.ParseConsoleSourceLink("\tat com.example.SharedApp.run(SharedApp.java:3)")
+		runSession.onSourceLink(link)
+	})
+	waitActiveEditorAt(t, app, w, "src/main/java/com/example/SharedApp.java", 2)
+
+	// 2. Tomcat server logs console resolves persisted run config's ModuleDir="module-b".
+	var tomcatRT *tomcatRuntimeState
+	app.Post(func() {
+		tree := w.project.Get()
+		w.runAction(servicesToolID)
+		w.addTomcatConfigAndSelect(tree)
+		tomcatID := tree.services.tomcatSelected.Get()
+		if rc, ok := w.findRunConfigByID(tree, tomcatID); ok {
+			rc.ModuleDir = "module-b"
+			w.upsertProjectRunConfig(tree, rc)
+		}
+	})
+	app.WaitFor("id:services-tool-window", uiWait)
+	app.WaitFor("id:services.tomcat.panel", uiWait)
+	app.Post(func() {
+		tree := w.project.Get()
+		tomcatID := tree.services.tomcatSelected.Get()
+		tomcatRT = tree.services.tomcatRuntime(w.cx, tomcatID)
+		tomcatRT.activeTab.Set(tomcatDetailTabServer)
+		tomcatRT.console.output.Set([]runOutput{{
+			stream: workspace.GoStderr,
+			text:   "\tat com.example.SharedApp.run(SharedApp.java:3)\n",
+		}})
+	})
+	app.WaitFor("id:services.tomcat.logs", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		var wired bool
+		app.Post(func() { wired = tomcatRT != nil && tomcatRT.console.onSourceLink != nil })
+		app.Settle()
+		return wired
+	})
+	app.Post(func() {
+		link, _ := workspace.ParseConsoleSourceLink("\tat com.example.SharedApp.run(SharedApp.java:3)")
+		tomcatRT.console.onSourceLink(link)
 	})
 	waitActiveEditorAt(t, app, w, "module-b/src/main/java/com/example/SharedApp.java", 2)
 }
@@ -543,6 +777,108 @@ func TestConsoleSourceLinkCancellationSupersedeAndDisposed(t *testing.T) {
 	if activePath != "src/main/java/com/example/Fast.java" {
 		t.Fatalf("disposed workbench opened %q instead of keeping Fast.java", activePath)
 	}
+
+	// 4. Actuator slow -> Console fast -> Actuator late completion ignored.
+	actSlowStarted := make(chan context.Context, 1)
+	actSlowRelease := make(chan struct{})
+	var actHookCalls atomic.Int32
+	app.Post(func() {
+		w.consoleLinkBeforeResolve = func(ctx context.Context) {
+			if actHookCalls.Add(1) == 1 {
+				actSlowStarted <- ctx
+				<-actSlowRelease
+			}
+		}
+		tree := w.project.Get()
+		w.navigateToJavaClassOrMethod(tree, "", "com.example.Slow", "run")
+	})
+	app.Settle()
+	var actSlowCtx context.Context
+	select {
+	case actSlowCtx = <-actSlowStarted:
+	case <-time.After(uiWait):
+		t.Fatal("timed out waiting for slow actuator lookup to start")
+	}
+	app.Post(func() {
+		tree := w.project.Get()
+		w.openConsoleSourceLink(tree, "", workspace.ConsoleSourceLink{
+			ClassName: "com.example.Fast", Path: "Fast.java", Line: 2,
+		})
+	})
+	waitActiveEditorAt(t, app, w, "src/main/java/com/example/Fast.java", 1)
+	if actSlowCtx.Err() == nil {
+		t.Fatal("expected slow actuator lookup context to be cancelled by newer console link")
+	}
+	close(actSlowRelease)
+	app.Settle()
+	waitActiveEditorAt(t, app, w, "src/main/java/com/example/Fast.java", 1)
+
+	// 5. Console slow -> Actuator fast -> Console late completion ignored.
+	conSlowStarted := make(chan context.Context, 1)
+	conSlowRelease := make(chan struct{})
+	var conHookCalls atomic.Int32
+	app.Post(func() {
+		w.consoleLinkBeforeResolve = func(ctx context.Context) {
+			if conHookCalls.Add(1) == 1 {
+				conSlowStarted <- ctx
+				<-conSlowRelease
+			}
+		}
+		tree := w.project.Get()
+		w.openConsoleSourceLink(tree, "", workspace.ConsoleSourceLink{
+			ClassName: "com.example.Slow", Path: "Slow.java", Line: 3,
+		})
+	})
+	app.Settle()
+	var conSlowCtx context.Context
+	select {
+	case conSlowCtx = <-conSlowStarted:
+	case <-time.After(uiWait):
+		t.Fatal("timed out waiting for slow console lookup to start")
+	}
+	app.Post(func() {
+		tree := w.project.Get()
+		w.navigateToJavaClassOrMethod(tree, "", "com.example.Fast", "run")
+	})
+	waitActiveEditorAt(t, app, w, "src/main/java/com/example/Fast.java", 2)
+	if conSlowCtx.Err() == nil {
+		t.Fatal("expected slow console lookup context to be cancelled by newer actuator navigation")
+	}
+	close(conSlowRelease)
+	app.Settle()
+	waitActiveEditorAt(t, app, w, "src/main/java/com/example/Fast.java", 2)
+
+	// 6. activateTab cancels an in-flight lookup immediately and keeps the activated tab.
+	tabCancelStarted := make(chan context.Context, 1)
+	tabCancelRelease := make(chan struct{})
+	app.Post(func() {
+		w.consoleLinkBeforeResolve = func(ctx context.Context) {
+			tabCancelStarted <- ctx
+			<-tabCancelRelease
+		}
+		tree := w.project.Get()
+		w.navigateToJavaClassOrMethod(tree, "", "com.example.Slow", "run")
+	})
+	app.Settle()
+	var tabCancelCtx context.Context
+	select {
+	case tabCancelCtx = <-tabCancelStarted:
+	case <-time.After(uiWait):
+		t.Fatal("timed out waiting for lookup before activateTab")
+	}
+	app.Post(func() {
+		w.consoleLinkBeforeResolve = nil
+		if b := w.active.Get(); b != nil {
+			w.activateTab(b, true)
+		}
+	})
+	app.Settle()
+	if tabCancelCtx.Err() == nil {
+		t.Fatal("expected activateTab to immediately cancel in-flight source lookup")
+	}
+	close(tabCancelRelease)
+	app.Settle()
+	waitActiveEditorAt(t, app, w, "src/main/java/com/example/Fast.java", 2)
 }
 
 func TestBuildTomcatAndDockerConsolesWireSourceLinks(t *testing.T) {

@@ -25,7 +25,7 @@ var (
 	//   at com.example.Foo.bar(Native Method)
 	consoleJVMFrameRE = regexp.MustCompile(
 		`(?m)(?:^|[\t |])at[ \t]+` +
-			`(?:[A-Za-z0-9_.@+-]+(?:/[A-Za-z0-9_.@+-]*)?/)?` +
+			`(?:[A-Za-z0-9_.@$+-]+(?:/[A-Za-z0-9_.@$+-]*)?/)?` +
 			`([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*)` +
 			`(?:/(?:0x[0-9a-fA-F]+|\d+))?` +
 			`\.([A-Za-z_$<][A-Za-z0-9_$<>-]*)` +

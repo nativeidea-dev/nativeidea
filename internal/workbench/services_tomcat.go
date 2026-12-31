@@ -669,8 +669,13 @@ func (w *workbench) tomcatConfiguredServicesView(cx *core.Scope, tree *projectTr
 		rt := svc.tomcatRuntime(w.cx, binding.tomcatID)
 		switch binding.tab {
 		case tomcatDetailTabServer:
+			tomcatID := binding.tomcatID
 			rt.console.onSourceLink = func(link workspace.ConsoleSourceLink) {
-				w.openConsoleSourceLink(tree, "", link)
+				moduleDir := ""
+				if rc, ok := w.findRunConfigByID(tree, tomcatID); ok {
+					moduleDir = consoleLinkModuleDir(rc)
+				}
+				w.openConsoleSourceLink(tree, moduleDir, link)
 			}
 			findField := new(core.Ref)
 			cx.Effect(func() {

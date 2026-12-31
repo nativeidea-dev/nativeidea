@@ -616,7 +616,7 @@ func resolvePythonProjectFile(rootPath, workingDir, candidate string) (string, b
 			return "", false
 		}
 		info, statErr := os.Stat(resolved)
-		if statErr != nil || info.IsDir() {
+		if statErr != nil || !info.Mode().IsRegular() {
 			return "", false
 		}
 		return filepath.ToSlash(rel), true

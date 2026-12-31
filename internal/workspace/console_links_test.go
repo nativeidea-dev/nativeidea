@@ -228,6 +228,36 @@ func TestParseConsoleSourceLinksJVMStackFrames(t *testing.T) {
 			},
 		},
 		{
+			name: "Java 9+ classloader with dollar and versioned module prefix",
+			line: "\tat loader$1/my.mod@1.0/com.demo.App.m(App.java:9)",
+			wants: []wantSpan{
+				{text: "com.demo.App", className: "com.demo.App", methodName: "m", path: "App.java", line: 9},
+				{text: "App.java:9", className: "com.demo.App", methodName: "m", path: "App.java", line: 9},
+			},
+		},
+		{
+			name: "Java 9+ classloader with dollar double slash prefix",
+			line: "\tat app$test//com.demo.App.m(Unknown Source)",
+			wants: []wantSpan{
+				{text: "com.demo.App", className: "com.demo.App", methodName: "m", path: "", line: 0},
+			},
+		},
+		{
+			name: "Java 9+ module with dollar prefix",
+			line: "\tat my.mod$dev/com.demo.App.m(App.java:9)",
+			wants: []wantSpan{
+				{text: "com.demo.App", className: "com.demo.App", methodName: "m", path: "App.java", line: 9},
+				{text: "App.java:9", className: "com.demo.App", methodName: "m", path: "App.java", line: 9},
+			},
+		},
+		{
+			name: "Java 9+ dollar classloader and plus version with Lambda proxy",
+			line: "\tat loader$1/my.mod@1.0+7/com.demo.App$$Lambda$14/0x0000000800c01000.run(Unknown Source)",
+			wants: []wantSpan{
+				{text: "com.demo.App$$Lambda$14", className: "com.demo.App$$Lambda$14", methodName: "run", path: "", line: 0},
+			},
+		},
+		{
 			name: "Kotlin stack frame",
 			line: "\tat com.example.MainKt.main(Main.kt:15)",
 			wants: []wantSpan{
