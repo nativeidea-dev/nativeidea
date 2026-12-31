@@ -103,6 +103,10 @@ func (p *comparisonView) pane(cx *core.Scope, side int, name string, unified boo
 				NoHighlighting: largeText.Get(),
 				NoFolding:      true, NoIndentGuides: true, NoActiveLine: true, SoftWrapFunc: wrap.Get, ScrollBeyondLastLine: -1,
 				FontFamily: font.fontFamily(), FontSize: size, LineHeight: height, Style: style,
+				StyleFunc: func() core.Style {
+					bg := p.w.resolvedEditorCanvasBackground(cx, sourceLanguage.Get())
+					return core.Style{Background: bg}
+				},
 				OnFocus: func() { focused.Set(true); p.focused.Set(side) },
 				OnBlur:  func() { focused.Set(false) },
 				OnChange: func(after string) {

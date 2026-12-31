@@ -80,7 +80,7 @@ var ideaEditorColorNames = map[string]string{
 	"SELECTION_BACKGROUND":           "editorSelection",
 	"SELECTION_FOREGROUND":           "editorSelectionText",
 	"INACTIVE_SELECTION_BACKGROUND":  "inactiveEditorSelection",
-	"GUTTER_BACKGROUND":              "editorSurface",
+	"GUTTER_BACKGROUND":              "editorGutterBackground",
 	"LINE_NUMBERS_COLOR":             "gutter",
 	"LINE_NUMBER_ON_CARET_ROW_COLOR": "currentLineNumber",
 	"WHITESPACES":                    "editorUsageHint",
@@ -314,15 +314,43 @@ func exportIdeaEditorScheme(scheme importedEditorScheme) ([]byte, error) {
 		document.Colors = append(document.Colors, ideaColorOption{Name: colorNames[role], Value: ideaEditorColorValue(scheme.Colors[role])})
 	}
 
-	attributeNames := make([]string, 0, len(scheme.Attributes))
-	for name, attribute := range scheme.Attributes {
+	attrs := maps.Clone(scheme.Attributes)
+	if attrs == nil {
+		attrs = make(map[string]editorSchemeAttribute)
+	}
+	if surface, ok := scheme.Colors["editorSurface"]; ok && surface != 0 {
+		hasTextBackground := false
+		for name, attribute := range attrs {
+			role, language := attribute.Role, attribute.Language
+			if role == "" {
+				role, language = ideaEditorAttributeInfo(name)
+			}
+			if role == "editorText" && language == "" && attribute.HasBackground {
+				hasTextBackground = true
+				break
+			}
+		}
+		if !hasTextBackground {
+			textAttr := attrs["TEXT"]
+			if strings.TrimSpace(textAttr.Name) == "" {
+				textAttr.Name = "TEXT"
+			}
+			textAttr.Role = "editorText"
+			textAttr.Background = surface
+			textAttr.HasBackground = true
+			attrs["TEXT"] = textAttr
+		}
+	}
+
+	attributeNames := make([]string, 0, len(attrs))
+	for name, attribute := range attrs {
 		if editorSchemeAttributeHasValues(attribute) {
 			attributeNames = append(attributeNames, name)
 		}
 	}
 	slices.Sort(attributeNames)
 	for _, name := range attributeNames {
-		attribute := scheme.Attributes[name]
+		attribute := attrs[name]
 		exchangeName := strings.TrimSpace(attribute.Name)
 		if exchangeName == "" {
 			exchangeName = name
@@ -589,7 +617,11 @@ func ideaEditorSchemeBase(parent string, colors map[string]core.Color) appearanc
 	if strings.Contains(parent, "dark") || strings.Contains(parent, "darcula") || strings.Contains(parent, "monokai") {
 		return islandsDark
 	}
-	if background, ok := colors["editorSurface"]; ok {
+	background, ok := colors["editorSurface"]
+	if !ok {
+		background, ok = colors["editorGutterBackground"]
+	}
+	if ok {
 		rgb := uint32(background) >> 8
 		if (rgb>>16)*299+(rgb>>8&0xff)*587+(rgb&0xff)*114 < 128000 {
 			return islandsDark

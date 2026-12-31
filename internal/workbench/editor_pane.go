@@ -397,7 +397,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			font := w.currentEditorFont.Get()
 			style := core.Style{Background: core.Transparent, FontWeight: core.FontWeight(font.MainWeight), FontFeatures: font.fontFeatures()}
 			p := cx.Palette()
-			if color := p.Colors["editorSurface"]; customScheme() || color != p.Surface {
+			if color := w.resolvedEditorCanvasBackground(cx, e.Language); customScheme() || color != p.Surface {
 				style.Background = color
 			}
 			if scheme, ok := w.customEditorColorSchemes.Get()[w.editorColorSchemeID.Get()]; ok {
@@ -570,6 +570,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 					gutter.Children = append([]core.Node{gutterCaretRow(cx, b, e.LineHeight)}, gutter.Children...)
 					gutter.Children = append(gutter.Children, w.editorLineNumbers(cx, b, (*baseeditor.Editor)(&e), appearance, numberEdge),
 						w.editorGutterIconLayer(cx, b, e.LineHeight, numberEdge, marks), w.debugBreakpointLayer(cx, b, (*baseeditor.Editor)(&e), numberEdge),
+						editorGutterDivider(cx),
 						w.editorGitGutterLayer(cx, b, e.LineHeight, gutterWidth))
 					content.Children[0] = gutter
 				}

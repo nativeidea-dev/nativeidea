@@ -51,7 +51,13 @@ func (p *gitMergePanes) gutter(cx *core.Scope, side merge.Version, id string) co
 		return rows
 	}
 	return core.View{Style: core.Style{Width: core.Pt(18), FlexShrink: core.NoShrink, Overflow: core.Hidden},
-		StyleFunc: func() core.Style { return core.Style{Background: role(cx, "surface")()} },
+		StyleFunc: func() core.Style {
+			bg := role(cx, "editorSurface")()
+			if bg == 0 {
+				bg = role(cx, "surface")()
+			}
+			return core.Style{Background: bg}
+		},
 		Children: []core.Node{core.Each(visible, func(i int) int { return i },
 			func(cx *core.Scope, index func() int, _ func() int) core.Node {
 				btn := base.Button{TestID: id + ".resolve", Label: tr.GitMergeResolveSimple(), Disabled: p.s.unavailable,

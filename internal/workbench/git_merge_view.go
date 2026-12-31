@@ -292,6 +292,25 @@ func (w *workbench) gitMergePane(cx *core.Scope, p *gitMergePanes, side merge.Ve
 		TestID: testID, Label: name, Ref: &p.refs[side], Value: func() string { return p.indexes[side]().Text },
 		Language: filepath.Base(p.s.path), FontFamily: codeFont, LineHeight: codeLine, FontSize: bodySize,
 		Style: fill, NoFolding: true, NoHighlighting: len(initialText) > 1<<20, ReadOnly: side != merge.Result,
+		StyleFunc: func() core.Style {
+			bg := role(cx, "editorSurface")()
+			if bg == 0 {
+				bg = cx.Palette().Surface
+			}
+			return core.Style{Background: bg}
+		},
+		StylesFunc: func() baseeditor.Styles {
+			c := cx.Palette().Colors
+			return baseeditor.Styles{
+				Gutter:           core.Style{Color: c["gutter"], Background: core.Transparent},
+				LineNumber:       core.Style{Color: c["gutter"]},
+				ActiveLineNumber: core.Style{Color: c["currentLineNumber"]},
+				ActiveLine:       core.Style{Background: c["currentLine"]},
+				Content:          core.Style{Color: c["editorText"]},
+				Caret:            core.Style{Background: c["caret"]},
+				Selection:        core.Style{Background: c["editorSelection"]},
+			}
+		},
 		OnLayout: func(bounds core.Bounds) {
 			p.height[side].Set(bounds.Size.Height)
 			if top := p.refs[side].ScrollOffset().Y; !sameScrollPosition(p.top[side].GetUntracked(), top) {

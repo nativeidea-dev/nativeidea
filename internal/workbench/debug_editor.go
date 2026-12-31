@@ -116,7 +116,11 @@ func (w *workbench) debugBreakpointLayer(cx *core.Scope, b *buffer, e *editor.Ed
 			},
 			Style: center.Merge(core.Style{Position: core.Absolute, Height: core.Pt(e.LineHeight), Width: core.Pt(16)}),
 			StyleFunc: func() core.Style {
-				return core.Style{Left: core.Pt(numberEdge() + 6), Top: core.Pt(mark().top), Background: role(cx, "surface")()}
+				bg := w.resolvedEditorGutterBackground(cx, e.Language)
+				if b.editorFocus.Get() && b.caret.Get().Line == mark().line {
+					bg = role(cx, "currentLine")()
+				}
+				return core.Style{Left: core.Pt(numberEdge() + 6), Top: core.Pt(mark().top), Background: bg}
 			}, Children: []core.Node{icons.ViewOf(func() glyph { return resolveIcon(mark()) }, 14, nil)}}
 	})
 }

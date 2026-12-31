@@ -482,10 +482,13 @@ func (w *workbench) builtInEditorSchemeForExport(id string, setting appearanceSe
 		palette = theme.Dark
 	}
 	scheme := importedEditorScheme{Name: editorSchemeName(id, nil, tr), Base: setting, Colors: make(map[string]core.Color)}
-	for role := range ideaEditorColorNames {
+	for _, role := range ideaEditorColorNames {
 		if color, exists := palette.Colors[role]; exists && color != 0 {
 			scheme.Colors[role] = color
 		}
+	}
+	if color, exists := palette.Colors["editorSurface"]; exists && color != 0 {
+		scheme.Colors["editorSurface"] = color
 	}
 	scheme.DefaultColors = maps.Clone(scheme.Colors)
 	scheme.DefaultAttributes = map[string]editorSchemeAttribute{}

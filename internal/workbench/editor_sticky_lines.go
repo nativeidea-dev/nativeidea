@@ -8,7 +8,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
 type stickyHeader struct {
@@ -79,7 +78,11 @@ func (w *workbench) editorStickyLines(cx *core.Scope, b *buffer) core.Node {
 			Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), ZIndex: 4,
 		}, StyleFunc: func() core.Style {
 			p := cx.Palette()
-			return core.Style{Background: p.Surface, Shadows: []core.BoxShadow{ui.Inner(0, -1, 0, p.Colors["line"])}}
+			bg := w.resolvedEditorCanvasBackground(cx, editorLanguage(b.fileType))
+			if bg == 0 {
+				bg = p.Surface
+			}
+			return core.Style{Background: bg, Borders: core.Edges{Bottom: 1}, BorderColor: p.Colors["line"]}
 		}, Children: []core.Node{
 			core.Each(slots.Get, func(i int) int { return i },
 				func(cx *core.Scope, idx func() int, _ func() int) core.Node {
