@@ -245,7 +245,7 @@ func TestSettingsInspectionDiagnostics(t *testing.T) {
 					t.Errorf("%s retained typo highlighting", level.label)
 				}
 				styles := w.documentEditorStyles(w.cx, b, 13, 20)
-				if styles.DiagnosticInfo.TextDecorationStyle != core.DecorationDotted || styles.DiagnosticInfo.TextUnderlineOffset != core.Pt(diagnosticUnderlineOffset) || styles.DiagnosticHint.TextDecoration != core.TextDecorationNone {
+				if styles.DiagnosticInfo.TextDecorationStyle != core.DecorationZigzag || styles.DiagnosticInfo.TextDecorationThickness != core.Pt(diagnosticWavyThickness) || styles.DiagnosticInfo.TextUnderlineOffset != core.Pt(diagnosticUnderlineOffset) || styles.DiagnosticHint.TextDecoration != core.TextDecorationNone {
 					t.Error("weak warning or no-highlighting style differs")
 				}
 			})
@@ -254,8 +254,8 @@ func TestSettingsInspectionDiagnostics(t *testing.T) {
 			style := app.SpanStyle("id:document-editor >> text:A fixture without")
 			switch level.label {
 			case "Weak Warning":
-				return style.Decoration == core.TextDecorationUnderline && style.DecorationStyle == core.DecorationDotted && style.DecorationColor == core.RGB(0x6c707e).Faded(.8) &&
-					style.UnderlineOffset == core.Pt(diagnosticUnderlineOffset)
+				return style.Decoration == core.TextDecorationUnderline && style.DecorationStyle == core.DecorationZigzag && style.DecorationColor == core.RGB(0xb8bcc4) &&
+					style.DecorationThickness == diagnosticWavyThickness && style.UnderlineOffset == core.Pt(diagnosticUnderlineOffset)
 			case "Typo":
 				return style.Decoration == core.TextDecorationUnderline && style.DecorationStyle == core.DecorationZigzag && style.DecorationColor == core.RGB(0x3d9950) &&
 					style.DecorationThickness == diagnosticWavyThickness && style.UnderlineOffset == core.Pt(diagnosticUnderlineOffset)
