@@ -1,0 +1,389 @@
+package workbench
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func postSyncTest(app *nsgotest.App, fn func()) {
+	app.Post(fn)
+	app.Settle()
+}
+
+func TestFocusRegainNoOpDoesNotTriggerRefreshStormOrStallUI(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless host controls lifecycle transitions directly")
+	}
+
+	dir := t.TempDir()
+	// Create a mock .git metadata dir so git watch/focus metadata paths exercise.
+	gitDir := filepath.Join(dir, ".git")
+	if err := os.MkdirAll(gitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "index"), []byte("idx-v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 24 subdirectories and multiple openable files, backdated past the 2s racy window.
+	oldTime := time.Now().Add(-15 * time.Second)
+	var expanded []string
+	expanded = append(expanded, ".")
+	for i := range 24 {
+		sub := fmt.Sprintf("pkg%02d", i)
+		subAbs := filepath.Join(dir, sub)
+		if err := os.MkdirAll(subAbs, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		fileAbs := filepath.Join(subAbs, "file.txt")
+		if err := os.WriteFile(fileAbs, []byte(fmt.Sprintf("package %s content\n", sub)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(fileAbs, oldTime, oldTime)
+		expanded = append(expanded, sub)
+	}
+
+	activeEnv := core.Environment{
+		OS:        core.OSWindows,
+		Idiom:     core.IdiomDesktop,
+		Locale:    "en",
+		Lifecycle: core.LifecycleActive,
+	}
+	inactiveEnv := activeEnv
+	inactiveEnv.Lifecycle = core.LifecycleInactive
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, dir)
+		return w.view()
+	}, nsgotest.Size(1120, 760), nsgotest.Environment(activeEnv))
+
+	app.WaitFor("id:folder-entries >> text:pkg00", uiWait)
+
+	// Open 6 tabs sequentially (openEditor cancels superseded in-flight opens)
+	// and expand all 24 subdirectories so any unbatched focus-regain storm would
+	// fan out 24+ tree.read goroutines and 24+ tree.revision bumps.
+	for i := range 6 {
+		rel := filepath.Join(fmt.Sprintf("pkg%02d", i), "file.txt")
+		postSyncTest(app, func() {
+			w.openEditor(w.project.Get().root, rel, editorOpening{inEditor: true})
+		})
+		want := i + 1
+		app.WaitUntil(uiWait, func() bool {
+			n := 0
+			postSyncTest(app, func() { n = len(w.allTabs()) })
+			return n >= want
+		})
+	}
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		tree.expanded.Set(expanded)
+		for _, sub := range expanded[1:] {
+			tree.read(sub)
+		}
+	})
+	app.WaitUntil(uiWait, func() bool {
+		ready := false
+		postSyncTest(app, func() {
+			tree := w.project.Get()
+			if tree == nil || len(w.allTabs()) < 6 {
+				return
+			}
+			for _, sub := range expanded {
+				if tree.dirs[sub] == nil {
+					return
+				}
+			}
+			ready = tree.focusGitMeta.isReady()
+		})
+		return ready
+	})
+	app.Settle()
+
+	var (
+		revBefore      int
+		gitBefore      uint64
+		scopeBefore    uint64
+		todoBefore     uint64
+		jvmReqBefore   uint64
+		syncingAtStart bool
+	)
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		revBefore = tree.revision.GetUntracked()
+		gitBefore = tree.git.refresh.GetUntracked()
+		scopeBefore = tree.scopeRequest
+		todoBefore = tree.todo.refresh.GetUntracked()
+		jvmReqBefore = tree.jvmLayoutRequest
+		syncingAtStart = tree.syncing
+	})
+	if syncingAtStart {
+		t.Fatalf("expected project sync to be idle before test")
+	}
+
+	// Simulate returning to NativeIDEA after long idle 3 consecutive times with no disk changes.
+	var maxPostLatency time.Duration
+	for range 3 {
+		app.SetEnvironment(inactiveEnv)
+		app.Settle()
+
+		app.SetEnvironment(activeEnv)
+		pingStart := time.Now()
+		postSyncTest(app, func() {})
+		if d := time.Since(pingStart); d > maxPostLatency {
+			maxPostLatency = d
+		}
+		app.Advance(250 * time.Millisecond)
+		ping2 := time.Now()
+		postSyncTest(app, func() {})
+		if d := time.Since(ping2); d > maxPostLatency {
+			maxPostLatency = d
+		}
+		// Wait for the background activation check to finish cleanly.
+		app.WaitUntil(uiWait, func() bool {
+			done := false
+			postSyncTest(app, func() {
+				if tree := w.project.Get(); tree != nil {
+					done = !tree.syncing
+				}
+			})
+			return done
+		})
+	}
+
+	var (
+		revAfter    int
+		gitAfter    uint64
+		scopeAfter  uint64
+		todoAfter   uint64
+		jvmReqAfter uint64
+	)
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		revAfter = tree.revision.GetUntracked()
+		gitAfter = tree.git.refresh.GetUntracked()
+		scopeAfter = tree.scopeRequest
+		todoAfter = tree.todo.refresh.GetUntracked()
+		jvmReqAfter = tree.jvmLayoutRequest
+	})
+
+	if revAfter != revBefore {
+		t.Fatalf("no-op focus regain bumped tree.revision (%d -> %d)", revBefore, revAfter)
+	}
+	if gitAfter != gitBefore {
+		t.Fatalf("no-op focus regain bumped git.refresh (%d -> %d)", gitBefore, gitAfter)
+	}
+	if scopeAfter != scopeBefore {
+		t.Fatalf("no-op focus regain triggered ScopeContext walk (%d -> %d)", scopeBefore, scopeAfter)
+	}
+	if todoAfter != todoBefore {
+		t.Fatalf("no-op focus regain invalidated TODO scan (%d -> %d)", todoBefore, todoAfter)
+	}
+	if jvmReqAfter != jvmReqBefore {
+		t.Fatalf("no-op focus regain re-parsed JVM layout (%d -> %d)", jvmReqBefore, jvmReqAfter)
+	}
+	if maxPostLatency > 250*time.Millisecond {
+		t.Fatalf("UI engine post latency during focus regain too high: %v", maxPostLatency)
+	}
+}
+
+func TestFocusRegainDetectsRealExternalChangesAndBatchesDirUpdates(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless host controls lifecycle transitions directly")
+	}
+
+	dir := t.TempDir()
+	gitDir := filepath.Join(dir, ".git")
+	if err := os.MkdirAll(gitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "index"), []byte("idx-v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldTime := time.Now().Add(-15 * time.Second)
+	expanded := []string{"."}
+	for i := range 10 {
+		sub := fmt.Sprintf("dir%02d", i)
+		subAbs := filepath.Join(dir, sub)
+		if err := os.MkdirAll(subAbs, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		fileAbs := filepath.Join(subAbs, "doc.txt")
+		if err := os.WriteFile(fileAbs, []byte("initial-"+sub+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(fileAbs, oldTime, oldTime)
+		expanded = append(expanded, sub)
+	}
+
+	activeEnv := core.Environment{
+		OS:        core.OSWindows,
+		Idiom:     core.IdiomDesktop,
+		Locale:    "en",
+		Lifecycle: core.LifecycleActive,
+	}
+	inactiveEnv := activeEnv
+	inactiveEnv.Lifecycle = core.LifecycleInactive
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, dir)
+		return w.view()
+	}, nsgotest.Size(1120, 760), nsgotest.Environment(activeEnv))
+
+	app.WaitFor("id:folder-entries >> text:dir00", uiWait)
+
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		w.openEditor(tree.root, filepath.Join("dir00", "doc.txt"), editorOpening{inEditor: true})
+		tree.expanded.Set(expanded)
+		for _, sub := range expanded[1:] {
+			tree.read(sub)
+		}
+	})
+	app.WaitUntil(uiWait, func() bool {
+		ready := false
+		postSyncTest(app, func() {
+			tree := w.project.Get()
+			if tree == nil || w.active.Get() == nil {
+				return
+			}
+			for _, sub := range expanded {
+				if tree.dirs[sub] == nil {
+					return
+				}
+			}
+			ready = tree.focusGitMeta.isReady()
+		})
+		return ready
+	})
+	app.Settle()
+
+	triggerActivation := func() {
+		app.SetEnvironment(inactiveEnv)
+		app.SetEnvironment(activeEnv)
+		app.Advance(250 * time.Millisecond)
+		app.WaitUntil(uiWait, func() bool {
+			done := false
+			postSyncTest(app, func() {
+				if tree := w.project.Get(); tree != nil {
+					done = !tree.syncing
+				}
+			})
+			return done
+		})
+	}
+
+	// 1. Add new files across 8 expanded directories while idle. All 8 should be picked up
+	// in a SINGLE batched tree.revision increment (not 8 separate revisions).
+	var revBefore int
+	var gitBefore uint64
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		revBefore = tree.revision.GetUntracked()
+		gitBefore = tree.git.refresh.GetUntracked()
+	})
+	for i := range 8 {
+		sub := fmt.Sprintf("dir%02d", i)
+		if err := os.WriteFile(filepath.Join(dir, sub, "added.txt"), []byte("new\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	triggerActivation()
+
+	var revAfter int
+	var gitAfter uint64
+	var foundAdded int
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		revAfter = tree.revision.GetUntracked()
+		gitAfter = tree.git.refresh.GetUntracked()
+		for i := range 8 {
+			sub := fmt.Sprintf("dir%02d", i)
+			if folder := tree.dirs[sub]; folder != nil {
+				for _, e := range folder.Entries {
+					if e.Name() == "added.txt" {
+						foundAdded++
+					}
+				}
+			}
+		}
+	})
+	if foundAdded != 8 {
+		t.Fatalf("expected all 8 added files to be discovered on activation, got %d", foundAdded)
+	}
+	if revDelta := revAfter - revBefore; revDelta != 1 {
+		t.Fatalf("expected 8 changed directories to batch into 1 tree.revision bump, got %d (%d -> %d)", revDelta, revBefore, revAfter)
+	}
+	if gitAfter <= gitBefore {
+		t.Fatalf("expected git.refresh to increment when directories changed (%d -> %d)", gitBefore, gitAfter)
+	}
+
+	// 2. External edit to the open tab (backdated before, now modified) is picked up on focus regain.
+	if err := os.WriteFile(filepath.Join(dir, "dir00", "doc.txt"), []byte("externally edited after idle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	triggerActivation()
+	app.WaitFor("id:document-editor >> text:externally edited after idle", uiWait)
+
+	// 3. External Git metadata change (.git/HEAD) with no tab or dir changes still triggers git.refresh.
+	postSyncTest(app, func() {
+		gitBefore = w.project.Get().git.refresh.GetUntracked()
+	})
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/feature-idle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	triggerActivation()
+	postSyncTest(app, func() {
+		gitAfter = w.project.Get().git.refresh.GetUntracked()
+	})
+	if gitAfter <= gitBefore {
+		t.Fatalf("expected git.refresh to increment when .git/HEAD changed externally (%d -> %d)", gitBefore, gitAfter)
+	}
+
+	// 4. Rapid burst of inactive->active toggles coalesces cleanly without extra refresh storms.
+	postSyncTest(app, func() {
+		revBefore = w.project.Get().revision.GetUntracked()
+		gitBefore = w.project.Get().git.refresh.GetUntracked()
+	})
+	for range 5 {
+		app.SetEnvironment(inactiveEnv)
+		app.SetEnvironment(activeEnv)
+	}
+	app.Advance(250 * time.Millisecond)
+	app.WaitUntil(uiWait, func() bool {
+		done := false
+		postSyncTest(app, func() {
+			if tree := w.project.Get(); tree != nil {
+				done = !tree.syncing
+			}
+		})
+		return done
+	})
+	postSyncTest(app, func() {
+		revAfter = w.project.Get().revision.GetUntracked()
+		gitAfter = w.project.Get().git.refresh.GetUntracked()
+	})
+	if revAfter != revBefore || gitAfter != gitBefore {
+		t.Fatalf("rapid no-op focus burst triggered spurious refreshes: rev %d->%d, git %d->%d", revBefore, revAfter, gitBefore, gitAfter)
+	}
+}

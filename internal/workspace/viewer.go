@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type FileKind uint8
@@ -181,10 +182,57 @@ func (f *Folder) OpenEditorDocumentWithEncoding(path string, asText bool, option
 	return doc, nil
 }
 
+const diskStatRacyWindow = 2 * time.Second
+
 func (d *Document) ReadEditorCurrent() (*Document, error) {
 	return d.Folder().OpenEditorDocumentWithEncoding(d.Path, d.AsText, EncodingOptions{
 		Fallback: d.fileEncoding(), Properties: d.fileEncoding(), NativeToASCII: d.NativeToASCII, ForceEncoding: true,
 	})
+}
+
+// statMatchesUnchanged reports whether info matches d's baseline disk identity
+// and metadata outside the racy-clean mtime window, proving the file has not
+// changed without opening or reading its contents.
+func (d *Document) statMatchesUnchanged(info fs.FileInfo, now time.Time) bool {
+	if d == nil || d.info == nil || info == nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if !os.SameFile(d.info, info) || d.info.Mode() != info.Mode() ||
+		!d.info.ModTime().Equal(info.ModTime()) || d.info.Size() != info.Size() {
+		return false
+	}
+	return now.Sub(info.ModTime()) > diskStatRacyWindow
+}
+
+// ReadEditorCurrentIfChanged checks the file's disk metadata first and skips
+// opening, reading, and decoding the file when it is provably unchanged outside
+// the racy-clean window. Returns (d, false, nil) when unchanged, or the freshly
+// read document and whether its version/kind/read-only state changed.
+func (d *Document) ReadEditorCurrentIfChanged() (*Document, bool, error) {
+	if d == nil || d.project == nil {
+		return nil, false, fs.ErrInvalid
+	}
+	if !filepath.IsLocal(d.Path) || !fs.ValidPath(filepath.ToSlash(d.Path)) {
+		return nil, true, fs.ErrInvalid
+	}
+	root, err := d.project.open()
+	if err != nil {
+		return nil, true, err
+	}
+	info, statErr := root.Lstat(d.Path)
+	_ = root.Close()
+	if statErr != nil {
+		return nil, true, statErr
+	}
+	if d.statMatchesUnchanged(info, time.Now()) {
+		return d, false, nil
+	}
+	next, err := d.ReadEditorCurrent()
+	if err != nil {
+		return nil, true, err
+	}
+	changed := !d.SameDiskVersion(next) || d.Kind != next.Kind || d.ReadOnly != next.ReadOnly
+	return next, changed, nil
 }
 
 // ReadRange reads a slice of the displayed disk version. The window

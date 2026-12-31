@@ -23,6 +23,7 @@ const (
 	gitStatusWatchInterval       = 2500 * time.Millisecond
 	gitStatusWatchBackgroundSkip = 4
 	gitStatusWatchDebounce       = 250 * time.Millisecond
+	gitStatusWatchFocusDelay     = 300 * time.Millisecond
 	gitStatusWatchMaxStats       = 2048
 )
 
@@ -164,6 +165,15 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 			paths = append(paths, tree.root.Path)
 		}
 		snap.setRoots(paths)
+		if len(paths) > 0 && !tree.focusGitMeta.isReady() {
+			seedRoots := slices.Clone(paths)
+			go func() {
+				if tree.ctx.Err() != nil {
+					return
+				}
+				tree.focusGitMeta.seedIfUnset(computeGitMetadataFingerprint(seedRoots))
+			}()
+		}
 	})
 	cx.Effect(func() {
 		ids := tree.expanded.Get()
@@ -211,8 +221,22 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 			if !enabled.Load() || !active.Load() {
 				continue
 			}
-			if woke && haveBaseline && time.Since(lastFingerprint) < gitStatusWatchInterval {
-				continue
+			if woke && haveBaseline {
+				if time.Since(lastFingerprint) < gitStatusWatchInterval {
+					continue
+				}
+				// Let immediate focus-regain clicks/keystrokes finish before running
+				// the up-to-2048-stat fingerprint scan after an idle/unfocused period.
+				settle := time.NewTimer(gitStatusWatchFocusDelay)
+				select {
+				case <-ctx.Done():
+					settle.Stop()
+					return
+				case <-settle.C:
+				}
+				if !enabled.Load() || !active.Load() {
+					continue
+				}
 			}
 			if !woke && !foreground.Load() {
 				bgTicks++
@@ -228,11 +252,16 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 				haveBaseline = false
 				lastExpanded = nil
 				lastDirMtime = nil
+				tree.focusGitMeta.reset()
 				continue
 			}
-			metaHash, dirMtime := computeGitWatchFingerprint(tree.root.Path, roots, expanded)
+			gitMetaHash := computeGitMetadataFingerprint(roots)
+			metaHash, dirMtime := computeGitWatchFingerprintWithMeta(tree.root.Path, gitMetaHash, expanded)
 			lastFingerprint = time.Now()
 			if !haveBaseline || !slices.Equal(expanded, lastExpanded) {
+				if !haveBaseline {
+					tree.focusGitMeta.seedIfUnset(gitMetaHash)
+				}
 				haveBaseline = true
 				lastMetaHash = metaHash
 				lastExpanded = expanded
@@ -251,30 +280,52 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 			case <-timer.C:
 			}
 			roots, expanded = snap.get()
-			metaHash, dirMtime = computeGitWatchFingerprint(tree.root.Path, roots, expanded)
+			gitMetaHash = computeGitMetadataFingerprint(roots)
+			metaHash, dirMtime = computeGitWatchFingerprintWithMeta(tree.root.Path, gitMetaHash, expanded)
 			changedDirs := diffDirMtimes(lastDirMtime, dirMtime)
 			lastMetaHash = metaHash
 			lastExpanded = expanded
 			lastDirMtime = dirMtime
+			tree.focusGitMeta.update(gitMetaHash)
+			var preloadedDirs []dirBatchResult
+			for _, dir := range changedDirs {
+				if ctx.Err() != nil {
+					return
+				}
+				clean := filepath.Clean(dir)
+				folder, err := tree.root.List(clean)
+				preloadedDirs = append(preloadedDirs, dirBatchResult{path: clean, dir: folder, err: err})
+			}
 			cx.Post(func() {
 				if ctx.Err() != nil || !w.gitIntegrationEnabled() || g.busy.Get() {
 					return
 				}
-				if len(changedDirs) > 0 {
-					for _, dir := range changedDirs {
-						tree.read(dir)
+				cx.Batch(func() {
+					if len(preloadedDirs) > 0 {
+						for i := range preloadedDirs {
+							tree.reads[preloadedDirs[i].path]++
+							preloadedDirs[i].id = tree.reads[preloadedDirs[i].path]
+						}
+						tree.applyDirBatchResults(preloadedDirs)
 					}
-					if tree.javaHierarchy != nil || tree.springIndex != nil {
+					if tree.javaHierarchy != nil {
+						tree.javaHierarchy.Invalidate()
+					}
+					if tree.springIndex != nil {
+						tree.springIndex.Invalidate()
+					}
+					if len(preloadedDirs) > 0 && (tree.javaHierarchy != nil || tree.springIndex != nil) {
 						tree.invalidateJavaFileCache()
 					}
-				}
-				g.refresh.Update(func(n uint64) uint64 { return n + 1 })
+					tree.todo.invalidate()
+					g.refresh.Update(func(n uint64) uint64 { return n + 1 })
+				})
 			})
 		}
 	}()
 }
 
-func computeGitWatchFingerprint(projectRoot string, repoRoots, expandedDirs []string) (uint64, map[string]int64) {
+func computeGitMetadataFingerprint(repoRoots []string) uint64 {
 	h := fnv.New64a()
 	statFile := func(label, p string) {
 		info, err := os.Lstat(p)
@@ -290,7 +341,6 @@ func computeGitWatchFingerprint(projectRoot string, repoRoots, expandedDirs []st
 		_, _ = h.Write([]byte(":"))
 		_, _ = h.Write([]byte(strconv.FormatUint(uint64(info.Mode()), 16)))
 	}
-
 	for _, repo := range repoRoots {
 		gitDir := resolveGitMetadataDir(repo)
 		if gitDir != "" {
@@ -300,6 +350,16 @@ func computeGitWatchFingerprint(projectRoot string, repoRoots, expandedDirs []st
 		}
 		statFile("ignore:"+repo, filepath.Join(repo, ".gitignore"))
 	}
+	return h.Sum64()
+}
+
+func computeGitWatchFingerprint(projectRoot string, repoRoots, expandedDirs []string) (uint64, map[string]int64) {
+	return computeGitWatchFingerprintWithMeta(projectRoot, computeGitMetadataFingerprint(repoRoots), expandedDirs)
+}
+
+func computeGitWatchFingerprintWithMeta(projectRoot string, gitMetaHash uint64, expandedDirs []string) (uint64, map[string]int64) {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("meta:" + strconv.FormatUint(gitMetaHash, 16)))
 
 	dirMtimes := make(map[string]int64, len(expandedDirs))
 	remaining := gitStatusWatchMaxStats

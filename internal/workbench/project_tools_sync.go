@@ -1430,10 +1430,13 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 	var (
 		windowFocused atomic.Bool
 		isForeground  atomic.Bool
+		lastFocusNano atomic.Int64
 	)
+	focusSettle := min(1500*time.Millisecond, recheckInterval)
 	focusWake := make(chan struct{}, 1)
 	notifyFocus := func() {
 		if windowFocused.Load() && isForeground.Load() {
+			lastFocusNano.Store(time.Now().UnixNano())
 			select {
 			case focusWake <- struct{}{}:
 			default:
@@ -1442,15 +1445,15 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 	}
 	cx.Effect(func() {
 		focused := cx.Env().Lifecycle() == core.LifecycleActive && cx.Env().WindowFocused()
-		windowFocused.Store(focused)
-		if focused {
+		prev := windowFocused.Swap(focused)
+		if focused && !prev {
 			notifyFocus()
 		}
 	})
 	cx.Effect(func() {
 		fg := w.project.Get() == tree
-		isForeground.Store(fg)
-		if fg {
+		prev := isForeground.Swap(fg)
+		if fg && !prev {
 			notifyFocus()
 		}
 	})
@@ -1490,6 +1493,17 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 				if !recheckDue {
 					continue
 				}
+				// Defer idle-accumulated rechecks briefly after focus regain so
+				// initial clicks, keystrokes, and tab switches are never delayed.
+				if focusSettle > 0 {
+					settle := time.NewTimer(focusSettle)
+					select {
+					case <-watchCtx.Done():
+						settle.Stop()
+						return
+					case <-settle.C:
+					}
+				}
 				if !w.lspAutoInstallEnabledAtomic() || !windowFocused.Load() || !isForeground.Load() {
 					continue
 				}
@@ -1508,6 +1522,11 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 			case <-watchTicker.C:
 				if !w.lspAutoInstallEnabledAtomic() || !windowFocused.Load() || !isForeground.Load() {
 					continue
+				}
+				if focusSettle > 0 {
+					if focusedAt := lastFocusNano.Load(); focusedAt > 0 && time.Since(time.Unix(0, focusedAt)) < focusSettle {
+						continue
+					}
 				}
 				// Only scan while project is trusted (tree.lsp.trusted is atomic).
 				if tree.lsp == nil || !tree.lsp.trusted.Load() {

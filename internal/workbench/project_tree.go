@@ -46,6 +46,8 @@ type projectTree struct {
 	cancel             context.CancelFunc
 	syncing            bool
 	resync             bool
+	resyncForced       bool
+	focusGitMeta       focusGitMetaState
 	navigation         *core.Signal[navigationHistory]
 	find               *findDock
 	usages             *findDock
@@ -403,6 +405,108 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 	tree.refreshScopeContext()
 	tree.refreshJVMLayout()
 	return tree
+}
+
+func sameDirEntries(a, b []fs.DirEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name() != b[i].Name() || a[i].IsDir() != b[i].IsDir() || a[i].Type() != b[i].Type() {
+			return false
+		}
+	}
+	return true
+}
+
+func isLocalProjectDirPath(t *projectTree, name string) (string, bool) {
+	if name == "" || name == externalLibrariesRootID || strings.HasPrefix(name, externalJarPrefix) ||
+		name == scratchRootID || (t.scratchDir != "" && filepath.Clean(name) == t.scratchDir) ||
+		isVirtualProjectTreeID(name) || (filepath.IsAbs(name) && t.externalLibraryRootFor(name) != "") {
+		return "", false
+	}
+	clean := filepath.Clean(name)
+	if clean != "." && !filepath.IsLocal(clean) {
+		return "", false
+	}
+	return clean, true
+}
+
+type dirBatchResult struct {
+	path string
+	id   uint64
+	dir  *workspace.Folder
+	err  error
+}
+
+// applyDirBatchResults applies a batch of off-engine directory reads inside a
+// single reactive batch and increments t.revision at most once. It returns
+// whether any directory changed and whether the project root "." changed.
+func (t *projectTree) applyDirBatchResults(results []dirBatchResult) (anyChanged, rootChanged bool) {
+	if len(results) == 0 || t.w.project.Get() != t {
+		return false, false
+	}
+	var javaPaths []string
+	var prefetchDirs []dirBatchResult
+	var firstErr error
+	var failedPaths []string
+	for _, r := range results {
+		if t.reads[r.path] != r.id {
+			continue
+		}
+		if r.err != nil {
+			if firstErr == nil {
+				firstErr = r.err
+			}
+			failedPaths = append(failedPaths, r.path)
+			anyChanged = true
+			continue
+		}
+		prev := t.dirs[r.path]
+		if prev != nil && sameDirEntries(prev.Entries, r.dir.Entries) {
+			t.dirs[r.path] = r.dir
+			continue
+		}
+		t.dirs[r.path] = r.dir
+		anyChanged = true
+		if r.path == "." {
+			rootChanged = true
+		}
+		if t.remote != nil {
+			t.remote.startWatch(t, r.path)
+		}
+		prefetchDirs = append(prefetchDirs, r)
+		for _, entry := range r.dir.Entries {
+			if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".java") {
+				javaPaths = append(javaPaths, filepath.Join(r.path, entry.Name()))
+			}
+		}
+	}
+	if firstErr != nil {
+		t.w.reportFolderError(locales.OpenFailed(t.w.cx, t.w.reason(firstErr)))
+		t.expanded.Update(func(open []string) []string {
+			return slices.DeleteFunc(slices.Clone(open), func(id string) bool {
+				return slices.Contains(failedPaths, filepath.Clean(id))
+			})
+		})
+	}
+	if !anyChanged {
+		return false, false
+	}
+	t.revision.Update(func(n int) int { return n + 1 })
+	for _, r := range prefetchDirs {
+		t.prefetchCompactChild(r.path, r.dir)
+	}
+	if rootChanged {
+		t.refreshJVMLayout()
+	}
+	if len(javaPaths) > 0 {
+		t.enqueueJavaClassification(javaPaths)
+	}
+	if selected := t.selected.Get(); selected != "" && !filepath.IsAbs(selected) {
+		t.ref.RevealItem(selected)
+	}
+	return anyChanged, rootChanged
 }
 
 // A directory read belongs to this project and path. Expanding another branch
