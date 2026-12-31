@@ -197,6 +197,13 @@ func (w *workbench) applyPythonSettings(d *settingsDialog) error {
 	return nil
 }
 
+func (w *workbench) probePythonInterpreter(ctx context.Context, path string, trusted bool) (workspace.PythonInterpreter, error) {
+	if w.pythonProbe != nil {
+		return w.pythonProbe(ctx, path, trusted)
+	}
+	return workspace.ProbePythonInterpreter(ctx, path, trusted)
+}
+
 func (w *workbench) discoverPythonInterpreters(root string, inventory []workspace.PythonInterpreterEntry) []workspace.PythonInterpreter {
 	opts := workspace.PythonDiscoveryOptions{
 		ProjectRoot: root,
@@ -222,7 +229,7 @@ func (w *workbench) resolvePythonInterpreterFor(root string, global pythonGlobal
 				return it, true
 			}
 		}
-		if probed, err := workspace.ProbePythonInterpreter(context.Background(), clean, false); err == nil && probed.Valid {
+		if probed, err := w.probePythonInterpreter(context.Background(), clean, false); err == nil && probed.Valid {
 			return probed, true
 		}
 		return workspace.PythonInterpreter{}, false
@@ -343,6 +350,80 @@ func pythonInterpreterEqual(a, b workspace.PythonInterpreter) bool {
 		slices.Equal(a.SitePackages, b.SitePackages)
 }
 
+func pythonInterpreterLibraryRoots(py workspace.PythonInterpreter) []string {
+	if !py.Valid || py.Path == "" {
+		return nil
+	}
+	var roots []string
+	for _, sp := range py.SitePackages {
+		if sp != "" {
+			clean := filepath.Clean(sp)
+			if !slices.Contains(roots, clean) {
+				roots = append(roots, clean)
+			}
+		}
+	}
+	if py.StdlibPath != "" {
+		clean := filepath.Clean(py.StdlibPath)
+		if !slices.Contains(roots, clean) {
+			roots = append(roots, clean)
+		}
+	}
+	return roots
+}
+
+// applyPythonSDKUpdate updates t.pythonSDK and differentially prunes cached
+// externalDirs (and invalidates in-flight external reads) for entries under
+// removed Python library roots that are no longer covered by any valid
+// external library root. Still-valid Python directories and non-Python
+// external library entries are preserved without bumping t.revision.
+func (t *projectTree) applyPythonSDKUpdate(next workspace.PythonInterpreter) bool {
+	prev := t.pythonSDK.GetUntracked()
+	if pythonInterpreterEqual(prev, next) {
+		return false
+	}
+	prevRoots := pythonInterpreterLibraryRoots(prev)
+	nextRoots := pythonInterpreterLibraryRoots(next)
+	if len(prevRoots) > 0 {
+		keepRoots := slices.Clone(nextRoots)
+		if t.w != nil && t.root != nil {
+			for _, src := range t.w.effectiveJavaPreferences(t.root.Path).AttachedSources {
+				if src == "" {
+					continue
+				}
+				clean := filepath.Clean(src)
+				if !slices.Contains(keepRoots, clean) {
+					keepRoots = append(keepRoots, clean)
+				}
+			}
+		}
+		isRemovedPyPath := func(p string) bool {
+			if root, _ := resolveExternalLibraryPathInRoots(prevRoots, p); root == "" {
+				return false
+			}
+			if root, _ := resolveExternalLibraryPathInRoots(keepRoots, p); root != "" {
+				return false
+			}
+			return true
+		}
+		for dir := range t.externalDirs {
+			if isRemovedPyPath(dir) {
+				delete(t.externalDirs, dir)
+			}
+		}
+		for path := range t.reads {
+			if filepath.IsAbs(path) && isRemovedPyPath(path) {
+				t.reads[path]++
+			}
+		}
+	}
+	// Updating tree.pythonSDK notifies Python UI/LSP subscribers (including
+	// External Libraries) directly without bumping tree.revision, which tracks
+	// project filesystem changes.
+	t.pythonSDK.Set(next)
+	return true
+}
+
 func (w *workbench) watchPythonSettings(cx *core.Scope, tree *projectTree) {
 	cx.Effect(func() {
 		w.pythonRevision.Get()
@@ -368,17 +449,7 @@ func (w *workbench) watchPythonSettings(cx *core.Scope, tree *projectTree) {
 				if ctx.Err() != nil || tree.ctx.Err() != nil || tree.pythonSDKRequest != req {
 					return
 				}
-				prev := tree.pythonSDK.GetUntracked()
-				dirsChanged := prev.Path != staticInterp.Path || prev.StdlibPath != staticInterp.StdlibPath || !slices.Equal(prev.SitePackages, staticInterp.SitePackages)
-				if dirsChanged {
-					tree.externalDirs = make(map[string]*workspace.Folder)
-				}
-				if !pythonInterpreterEqual(prev, staticInterp) {
-					// Updating tree.pythonSDK notifies Python UI/LSP subscribers
-					// (including External Libraries) directly without bumping
-					// tree.revision, which tracks project filesystem changes.
-					tree.pythonSDK.Set(staticInterp)
-				}
+				tree.applyPythonSDKUpdate(staticInterp)
 				// Push updated Python configuration to active basedpyright session if running.
 				cfg := w.pythonLSPConfigFor(rootPath, staticInterp)
 				tree.lsp.setPythonConfig(cfg)
@@ -394,8 +465,8 @@ func (w *workbench) watchPythonSettings(cx *core.Scope, tree *projectTree) {
 					managed := staticInterp.ManagedByProject
 					customName := staticInterp.Name
 					go func() {
-						probed, err := workspace.ProbePythonInterpreter(ctx, path, true)
-						if err != nil {
+						probed, err := w.probePythonInterpreter(ctx, path, true)
+						if err != nil || !probed.Valid || probed.Path == "" {
 							return
 						}
 						if kind != "" && probed.Kind == workspace.PythonKindSystem {
@@ -412,10 +483,7 @@ func (w *workbench) watchPythonSettings(cx *core.Scope, tree *projectTree) {
 							cur := tree.pythonSDK.GetUntracked()
 							if cur.Path != probed.Path || cur.Version != probed.Version ||
 								cur.StdlibPath != probed.StdlibPath || !slices.Equal(cur.SitePackages, probed.SitePackages) {
-								if cur.Path != probed.Path || cur.StdlibPath != probed.StdlibPath || !slices.Equal(cur.SitePackages, probed.SitePackages) {
-									tree.externalDirs = make(map[string]*workspace.Folder)
-								}
-								tree.pythonSDK.Set(probed)
+								tree.applyPythonSDKUpdate(probed)
 								if cfg := w.pythonLSPConfigFor(rootPath, probed); cfg != nil {
 									go func() {
 										_ = tree.lsp.router.DidChangeConfiguration(ctx, "basedpyright", cfg)

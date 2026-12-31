@@ -1,12 +1,16 @@
 package workbench
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -880,13 +884,87 @@ func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
 		t.Skip("headless host controls lifecycle and tree state directly")
 	}
 
+	makeFakeVenv := func(name, version, pkgName, fileName string) (pyBin, sitePkg, pkgDir string) {
+		envDir := filepath.Join(t.TempDir(), name)
+		if err := os.MkdirAll(envDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(envDir, "pyvenv.cfg"), []byte("version = "+version+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "windows" {
+			pyBin = filepath.Join(envDir, "Scripts", "python.exe")
+		} else {
+			pyBin = filepath.Join(envDir, "bin", "python")
+		}
+		if err := os.MkdirAll(filepath.Dir(pyBin), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pyBin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sitePkg = filepath.Join(envDir, "lib", "python3.12", "site-packages")
+		pkgDir = filepath.Join(sitePkg, pkgName)
+		if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pkgDir, fileName), []byte("VALUE = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Clean(pyBin), filepath.Clean(sitePkg), filepath.Clean(pkgDir)
+	}
+
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "main.py"), []byte("print('hello')\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	extStdlib := filepath.Join(t.TempDir(), "py-stdlib")
-	if err := os.MkdirAll(extStdlib, 0o700); err != nil {
+	pyBin1, sitePkg1, demoPkgDir := makeFakeVenv("venv1", "3.12.1", "demo_pkg", "util.py")
+	pyBin2, sitePkg2, _ := makeFakeVenv("venv2", "3.13.0", "pkg2", "mod.py")
+
+	stdlib1 := filepath.Clean(filepath.Join(t.TempDir(), "py-stdlib-1"))
+	if err := os.MkdirAll(stdlib1, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stdlib1, "os.py"), []byte("# stdlib\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nonPyDir := filepath.Clean(filepath.Join(t.TempDir(), "java-attached-src"))
+	if err := os.MkdirAll(nonPyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonPyDir, "Helper.java"), []byte("class Helper {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nonPyFolder, err := workspace.OpenFolder(nonPyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	isolatedHome := t.TempDir()
+	var (
+		hookMu        sync.Mutex
+		activeCustom  = workspace.PythonInterpreterEntry{ID: pyBin1, Name: "Python 3.12.1", Path: pyBin1, Kind: workspace.PythonKindVenv, Version: "3.12.1"}
+		probeHandler  func(ctx context.Context, path string, trusted bool) (workspace.PythonInterpreter, error)
+		probe1Started = make(chan struct{}, 1)
+		releaseProbe1 = make(chan struct{})
+		closeProbe1   sync.Once
+	)
+	t.Cleanup(func() { closeProbe1.Do(func() { close(releaseProbe1) }) })
+	probeHandler = func(_ context.Context, path string, _ bool) (workspace.PythonInterpreter, error) {
+		select {
+		case probe1Started <- struct{}{}:
+		default:
+		}
+		<-releaseProbe1
+		return workspace.PythonInterpreter{
+			ID:           path,
+			Path:         path,
+			Version:      "3.12.9",
+			Kind:         workspace.PythonKindVenv,
+			Valid:        true,
+			SitePackages: []string{sitePkg1},
+			StdlibPath:   stdlib1,
+		}, nil
 	}
 
 	activeEnv := core.Environment{
@@ -901,55 +979,230 @@ func TestWatchPythonSettingsUpdatesSDKWithoutBumpingTreeRevision(t *testing.T) {
 		cx.ProvideStorage(t.Name(), 0)
 		cx.Storage().Clear()
 		w = newWorkbench(cx)
+		w.pythonDiscovery = func(projectRoot string, inv []workspace.PythonInterpreterEntry) workspace.PythonDiscoveryOptions {
+			hookMu.Lock()
+			entry := activeCustom
+			hookMu.Unlock()
+			return workspace.PythonDiscoveryOptions{
+				ProjectRoot: projectRoot,
+				CustomPaths: append(slices.Clone(inv), entry),
+				HomeDir:     isolatedHome,
+				Env:         map[string]string{},
+				LookPath:    func(string) (string, error) { return "", os.ErrNotExist },
+			}
+		}
+		w.pythonProbe = func(ctx context.Context, path string, trusted bool) (workspace.PythonInterpreter, error) {
+			hookMu.Lock()
+			fn := probeHandler
+			hookMu.Unlock()
+			return fn(ctx, path, trusted)
+		}
 		openTrustedFixture(t, w, dir)
 		return w.view()
 	}, nsgotest.Size(1120, 760), nsgotest.Environment(activeEnv))
 
 	app.WaitFor("id:folder-entries >> text:main.py", uiWait)
 
-	// If a live python3 interpreter is available on this host, wait for
-	// watchPythonSettings's async static resolve + live probe to finish and
-	// confirm neither bumps tree.revision.
-	if pyPath, err := exec.LookPath("python3"); err == nil {
-		if probed, pErr := workspace.ProbePythonInterpreter(t.Context(), pyPath, true); pErr == nil && probed.StdlibPath != "" {
-			app.WaitUntil(uiWait, func() bool {
-				ready := false
-				postSyncTest(app, func() {
-					if tree := w.project.Get(); tree != nil {
-						sdk := tree.pythonSDK.GetUntracked()
-						ready = sdk.Valid && sdk.StdlibPath != ""
-					}
-				})
-				return ready
-			})
-		}
+	// Wait for static SDK discovery to populate tree.pythonSDK and start live probe 1.
+	app.WaitUntil(uiWait, func() bool {
+		ready := false
+		postSyncTest(app, func() {
+			if tree := w.project.Get(); tree != nil {
+				sdk := tree.pythonSDK.GetUntracked()
+				ready = sdk.Valid && sdk.Path == pyBin1 && sdk.Version == "3.12.1" && slices.Equal(sdk.SitePackages, []string{sitePkg1})
+			}
+		})
+		return ready
+	})
+	select {
+	case <-probe1Started:
+	case <-time.After(uiWait):
+		t.Fatal("timed out waiting for initial live python probe to start")
 	}
 
-	var revBefore int
+	// Static discovery must not have bumped tree.revision.
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		if got := tree.revision.GetUntracked(); got != 0 {
+			t.Fatalf("static python SDK discovery bumped tree.revision: got %d, want 0", got)
+		}
+		// Seed a non-Python externalDirs entry and expand External Libraries -> Python -> site-packages -> demo_pkg.
+		tree.externalDirs[nonPyDir] = nonPyFolder
+		tree.expanded.Set([]string{
+			".",
+			externalLibrariesRootID,
+			externalPythonSDKID,
+			sitePkg1 + string(filepath.Separator),
+			demoPkgDir + string(filepath.Separator),
+		})
+		tree.read(sitePkg1)
+		tree.read(demoPkgDir)
+	})
+
+	app.WaitFor("id:folder-entries >> text:Python 3.12.1", uiWait)
+	app.WaitFor("id:folder-entries >> text:util.py", uiWait)
+
+	// Keep expansion state strictly fixed across the live probe update.
+	var (
+		revBefore      int
+		expandedBefore []string
+	)
 	postSyncTest(app, func() {
 		tree := w.project.Get()
 		revBefore = tree.revision.GetUntracked()
-		if revBefore != 0 {
-			t.Errorf("watchPythonSettings bumped tree.revision on project open: got %d, want 0", revBefore)
-		}
-		// Updating tree.pythonSDK reactively refreshes External Libraries without bumping tree.revision.
-		tree.pythonSDKRequest++
-		tree.pythonSDK.Set(workspace.PythonInterpreter{
-			Path:       "/fake/bin/python3",
-			Version:    "3.12.9",
-			Valid:      true,
-			StdlibPath: extStdlib,
-		})
-		tree.expanded.Set([]string{".", externalLibrariesRootID, externalPythonSDKID})
+		expandedBefore = slices.Clone(tree.expanded.GetUntracked())
 	})
 
+	// (a) + (b): Release live probe 1 -> updates displayed SDK version to 3.12.9 and adds Standard Library
+	// while keeping tree.revision unchanged, keeping expanded site-packages/demo_pkg populated (no Loading...),
+	// and preserving non-Python externalDirs entries.
+	closeProbe1.Do(func() { close(releaseProbe1) })
 	app.WaitFor("id:folder-entries >> text:Python 3.12.9", uiWait)
+	app.WaitFor("id:folder-entries >> text:stdlib", uiWait)
+	app.WaitFor("id:folder-entries >> text:util.py", uiWait)
 
-	var revAfter int
-	postSyncTest(app, func() {
-		revAfter = w.project.Get().revision.GetUntracked()
-	})
-	if revAfter != revBefore {
-		t.Fatalf("updating tree.pythonSDK bumped tree.revision (%d -> %d)", revBefore, revAfter)
+	if app.Exists("id:folder-entries >> text:Loading") {
+		t.Fatal("expanded site-packages/demo_pkg regressed to Loading after live probe update")
 	}
+	var readDemoBefore uint64
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		if got := tree.revision.GetUntracked(); got != revBefore {
+			t.Fatalf("live python probe bumped tree.revision (%d -> %d)", revBefore, got)
+		}
+		if !slices.Equal(tree.expanded.GetUntracked(), expandedBefore) {
+			t.Fatalf("expanded state mutated unexpectedly: got %v, want %v", tree.expanded.GetUntracked(), expandedBefore)
+		}
+		if tree.externalDirs[sitePkg1] == nil || tree.externalDirs[demoPkgDir] == nil {
+			t.Fatal("expected still-valid Python externalDirs entries to be preserved across live probe update")
+		}
+		if tree.externalDirs[nonPyDir] == nil {
+			t.Fatal("expected non-Python externalDirs entry to be preserved across live probe update")
+		}
+		readDemoBefore = tree.reads[demoPkgDir]
+	})
+
+	// (b) + (c1): Switch to venv2 whose live probe fails -> static SDK (3.13.0) must be preserved,
+	// old venv1 externalDirs pruned & its in-flight read counter invalidated, non-Python externalDirs preserved,
+	// and tree.revision still unchanged.
+	probe2Done := make(chan struct{})
+	var probe2Once sync.Once
+	hookMu.Lock()
+	activeCustom = workspace.PythonInterpreterEntry{ID: pyBin2, Name: "Python 3.13.0", Path: pyBin2, Kind: workspace.PythonKindVenv, Version: "3.13.0"}
+	probeHandler = func(_ context.Context, _ string, _ bool) (workspace.PythonInterpreter, error) {
+		defer probe2Once.Do(func() { close(probe2Done) })
+		return workspace.PythonInterpreter{}, errors.New("simulated live probe failure")
+	}
+	hookMu.Unlock()
+
+	postSyncTest(app, func() {
+		w.pythonRevision.Update(func(n uint64) uint64 { return n + 1 })
+	})
+	select {
+	case <-probe2Done:
+	case <-time.After(uiWait):
+		t.Fatal("timed out waiting for failing live probe 2")
+	}
+	app.WaitFor("id:folder-entries >> text:Python 3.13.0", uiWait)
+	app.Settle()
+
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		sdk := tree.pythonSDK.GetUntracked()
+		if !sdk.Valid || sdk.Path != pyBin2 || sdk.Version != "3.13.0" || !slices.Equal(sdk.SitePackages, []string{sitePkg2}) {
+			t.Fatalf("live probe failure did not preserve static SDK: got %+v", sdk)
+		}
+		if tree.externalDirs[sitePkg1] != nil || tree.externalDirs[demoPkgDir] != nil {
+			t.Fatal("expected removed old Python SDK externalDirs entries to be pruned")
+		}
+		if tree.reads[demoPkgDir] <= readDemoBefore {
+			t.Fatalf("expected removed old Python SDK read generation to be invalidated (%d -> %d)", readDemoBefore, tree.reads[demoPkgDir])
+		}
+		if tree.externalDirs[nonPyDir] == nil {
+			t.Fatal("expected non-Python externalDirs entry to remain preserved after switching Python SDK")
+		}
+		if got := tree.revision.GetUntracked(); got != revBefore {
+			t.Fatalf("switching Python SDK with failing probe bumped tree.revision (%d -> %d)", revBefore, got)
+		}
+	})
+
+	// (c2): Out-of-order stale probe response is discarded cleanly without overwriting the newer SDK
+	// or bumping tree.revision.
+	staleStarted := make(chan struct{}, 1)
+	releaseStale := make(chan struct{})
+	var closeStale sync.Once
+	t.Cleanup(func() { closeStale.Do(func() { close(releaseStale) }) })
+	staleDone := make(chan struct{})
+	var staleOnce sync.Once
+	hookMu.Lock()
+	activeCustom = workspace.PythonInterpreterEntry{ID: pyBin1, Name: "Python 3.12.1", Path: pyBin1, Kind: workspace.PythonKindVenv, Version: "3.12.1"}
+	probeHandler = func(_ context.Context, path string, _ bool) (workspace.PythonInterpreter, error) {
+		select {
+		case staleStarted <- struct{}{}:
+		default:
+		}
+		<-releaseStale
+		defer staleOnce.Do(func() { close(staleDone) })
+		return workspace.PythonInterpreter{
+			ID:           path,
+			Path:         path,
+			Version:      "3.12.99-stale",
+			Kind:         workspace.PythonKindVenv,
+			Valid:        true,
+			SitePackages: []string{sitePkg1},
+			StdlibPath:   stdlib1,
+		}, nil
+	}
+	hookMu.Unlock()
+
+	postSyncTest(app, func() {
+		w.pythonRevision.Update(func(n uint64) uint64 { return n + 1 })
+	})
+	select {
+	case <-staleStarted:
+	case <-time.After(uiWait):
+		t.Fatal("timed out waiting for stale probe to start")
+	}
+
+	// Trigger a newer SDK resolution while the stale probe is still blocked in flight.
+	hookMu.Lock()
+	activeCustom = workspace.PythonInterpreterEntry{ID: pyBin2, Name: "Python 3.13.0", Path: pyBin2, Kind: workspace.PythonKindVenv, Version: "3.13.0"}
+	probeHandler = func(_ context.Context, path string, _ bool) (workspace.PythonInterpreter, error) {
+		return workspace.PythonInterpreter{
+			ID:           path,
+			Path:         path,
+			Version:      "3.13.5",
+			Kind:         workspace.PythonKindVenv,
+			Valid:        true,
+			SitePackages: []string{sitePkg2},
+		}, nil
+	}
+	hookMu.Unlock()
+
+	postSyncTest(app, func() {
+		w.pythonRevision.Update(func(n uint64) uint64 { return n + 1 })
+	})
+	app.WaitFor("id:folder-entries >> text:Python 3.13.5", uiWait)
+
+	// Now allow the older stale probe to finish and verify its callback is discarded.
+	closeStale.Do(func() { close(releaseStale) })
+	select {
+	case <-staleDone:
+	case <-time.After(uiWait):
+		t.Fatal("timed out waiting for stale probe goroutine to exit")
+	}
+	// Flush any posted UI callback from the stale probe goroutine.
+	postSyncTest(app, func() {})
+	app.Settle()
+
+	postSyncTest(app, func() {
+		tree := w.project.Get()
+		sdk := tree.pythonSDK.GetUntracked()
+		if !sdk.Valid || sdk.Path != pyBin2 || sdk.Version != "3.13.5" {
+			t.Fatalf("stale out-of-order probe clobbered newer SDK: got %+v", sdk)
+		}
+		if got := tree.revision.GetUntracked(); got != revBefore {
+			t.Fatalf("out-of-order probe sequence bumped tree.revision (%d -> %d)", revBefore, got)
+		}
+	})
 }
