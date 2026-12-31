@@ -707,6 +707,8 @@ func (w *workbench) projectEntryMenu(tr locales.Messages, tree *projectTree, pat
 			}},
 		},
 	}
+	reloadItem := withIcon(w.menuAction(tr, refreshProjectID), icons.Refresh)
+	reloadItem.Label = tr.Reload()
 	items := []desktop.MenuItem{
 		newMenu,
 		{Separator: true},
@@ -715,6 +717,8 @@ func (w *workbench) projectEntryMenu(tr locales.Messages, tree *projectTree, pat
 		{Separator: true},
 		withIcon(w.menuAction(tr, renameEntryID), icons.Edit),
 		withIcon(w.menuAction(tr, trashEntryID), icons.Delete),
+		{Separator: true},
+		reloadItem,
 	}
 	if w.gitAnyRepositoryRequired(tr) == "" {
 		items = append(items, desktop.MenuItem{Separator: true}, desktop.MenuItem{

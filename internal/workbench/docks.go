@@ -439,7 +439,15 @@ func (w *workbench) projectPane(cx *core.Scope, t *projectTree) core.Node {
 		return w.islandSurfaceStyle(cx, w.toolWindowSurface(cx))
 	},
 		OnContextMenu: func(e core.ContextMenuEvent) {
-			showPopupMenu(cx, []desktop.MenuItem{w.menuAction(locales.For(cx), previewTabsID)}, e.PagePosition, nil)
+			tr := locales.For(cx)
+			reload := w.menuAction(tr, refreshProjectID)
+			reload.Label = tr.Reload()
+			reload.Icon = desktop.MenuIcon{SVG: icons.Refresh.SVG(cx.Dark(), 14)}
+			showPopupMenu(cx, []desktop.MenuItem{
+				reload,
+				{Separator: true},
+				w.menuAction(tr, previewTabsID),
+			}, e.PagePosition, nil)
 		},
 		Children: []core.Node{header, t.view(cx)}}
 }

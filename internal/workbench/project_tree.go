@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"maps"
 	"os"
@@ -572,6 +573,10 @@ func (t *projectTree) readDirsBatch(dirs []string) {
 // A directory read belongs to this project and path. Expanding another branch
 // can run concurrently. A later read of the same path wins.
 func (t *projectTree) read(path string) {
+	t.readDir(path, false)
+}
+
+func (t *projectTree) readDir(path string, quietMissing bool) {
 	if path == externalLibrariesRootID {
 		t.readGoSDKVersion()
 		return
@@ -612,6 +617,14 @@ func (t *projectTree) read(path string) {
 				return
 			}
 			if err != nil {
+				if quietMissing && errors.Is(err, fs.ErrNotExist) {
+					delete(t.dirs, path)
+					t.expanded.Update(func(open []string) []string {
+						return slices.DeleteFunc(slices.Clone(open), func(id string) bool { return filepath.Clean(id) == path })
+					})
+					t.revision.Update(func(n int) int { return n + 1 })
+					return
+				}
 				t.w.reportFolderError(locales.OpenFailed(t.w.cx, t.w.reason(err)))
 				t.expanded.Update(func(open []string) []string {
 					return slices.DeleteFunc(slices.Clone(open), func(id string) bool { return filepath.Clean(id) == path })
@@ -686,14 +699,14 @@ func (t *projectTree) prefetchCompactChild(path string, dir *workspace.Folder) {
 		return
 	}
 	layout := t.jvmLayout.GetUntracked()
-	if path != "." && layout.IsCompactBoundary(path) {
+	if path != "." && (layout.IsCompactBoundary(path) || t.root.ExcludedPath(path)) {
 		return
 	}
 	var onlyDirectory string
 	visible := 0
 	for _, entry := range dir.Entries {
 		entryPath := filepath.Join(path, entry.Name())
-		if t.root.HiddenPath(entryPath) {
+		if t.root.HiddenInTree(entryPath) {
 			continue
 		}
 		visible++
@@ -702,7 +715,7 @@ func (t *projectTree) prefetchCompactChild(path string, dir *workspace.Folder) {
 		}
 		onlyDirectory = entryPath
 	}
-	if visible == 1 && onlyDirectory != "" && !layout.IsCompactBoundary(onlyDirectory) && t.dirs[onlyDirectory] == nil {
+	if visible == 1 && onlyDirectory != "" && !layout.IsCompactBoundary(onlyDirectory) && !t.root.ExcludedPath(onlyDirectory) && t.dirs[onlyDirectory] == nil {
 		t.read(onlyDirectory)
 	}
 }
@@ -848,7 +861,7 @@ func (t *projectTree) children(path string, open map[string]bool, tr locales.Mes
 	items := make([]base.TreeItem, 0, len(entries))
 	for _, entry := range entries {
 		id := filepath.Join(path, entry.Name())
-		if t.root.HiddenPath(id) {
+		if t.root.HiddenInTree(id) {
 			continue
 		}
 		label := entry.Name()
@@ -864,7 +877,7 @@ func (t *projectTree) children(path string, open map[string]bool, tr locales.Mes
 				sep = "."
 			}
 			for {
-				if layout.IsCompactBoundary(effectivePath) {
+				if layout.IsCompactBoundary(effectivePath) || t.root.ExcludedPath(effectivePath) {
 					break
 				}
 				current := t.dirs[effectivePath]
@@ -875,7 +888,7 @@ func (t *projectTree) children(path string, open map[string]bool, tr locales.Mes
 				visible := 0
 				for _, child := range current.Entries {
 					childPath := filepath.Join(effectivePath, child.Name())
-					if t.root.HiddenPath(childPath) {
+					if t.root.HiddenInTree(childPath) {
 						continue
 					}
 					visible++
@@ -885,7 +898,7 @@ func (t *projectTree) children(path string, open map[string]bool, tr locales.Mes
 					}
 					onlyDirectory = childPath
 				}
-				if visible != 1 || onlyDirectory == "" || layout.IsCompactBoundary(onlyDirectory) {
+				if visible != 1 || onlyDirectory == "" || layout.IsCompactBoundary(onlyDirectory) || t.root.ExcludedPath(onlyDirectory) {
 					break
 				}
 				effectivePath = onlyDirectory
@@ -1171,11 +1184,15 @@ func (t *projectTree) row(cx *core.Scope, r base.TreeRow, gitColors func() proje
 					return icons.ChevronRight
 				}, 12, role(cx, "secondary"))}}
 		}
+		w.fileTypes.Get()
 		layout := t.jvmLayout.Get()
 		t.jvmRev.Get()
 		hasPluginFileIcon := !e.Folder && w.pluginFileIconOverrideSVG(e.ID, cx.Dark()) != nil
 		specialIcon := projectTreeEntrySpecialIcon(e.ID, t.scopeContext.Get().GoModules)
 		jvmIcon, dimJVMIcon := t.projectTreeJVMIcon(e.ID, e.Folder, layout)
+		if jvmIcon == "" && specialIcon == "" && e.Folder && t.isExcludedFolderOrInside(e.ID, layout) {
+			jvmIcon, dimJVMIcon = icons.ExcludeRoot, true
+		}
 		icon := w.pathIcon(cx, "project-entry-icon", svg, 16, true, tint)
 		if !hasPluginFileIcon && jvmIcon != "" {
 			iconStyle := core.Style{Width: core.Pt(16), Height: core.Pt(16), Position: core.Relative, FlexShrink: core.NoShrink}

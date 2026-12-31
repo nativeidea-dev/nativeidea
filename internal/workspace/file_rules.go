@@ -42,10 +42,16 @@ func (rules *fileRules) ignored(name string) bool {
 	})
 }
 
-func (rules *fileRules) hiddenEntry(name string) bool {
-	if rules.ignored(path.Base(name)) {
-		return true
+func (rules *fileRules) ignoredPath(name string) bool {
+	for name = filepath.ToSlash(filepath.Clean(name)); name != "." && name != "/"; name = path.Dir(name) {
+		if rules.ignored(path.Base(name)) {
+			return true
+		}
 	}
+	return false
+}
+
+func (rules *fileRules) excludedEntry(name string) bool {
 	return slices.ContainsFunc(rules.exclude, func(pattern string) bool {
 		target := name
 		if !strings.Contains(pattern, "/") && !strings.Contains(pattern, "**") {
@@ -54,6 +60,19 @@ func (rules *fileRules) hiddenEntry(name string) bool {
 		ok, _ := doublestar.Match(pattern, target)
 		return ok
 	})
+}
+
+func (rules *fileRules) excludedPath(name string) bool {
+	for name = filepath.ToSlash(filepath.Clean(name)); name != "." && name != "/"; name = path.Dir(name) {
+		if rules.excludedEntry(name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (rules *fileRules) hiddenEntry(name string) bool {
+	return rules.ignored(path.Base(name)) || rules.excludedEntry(name)
 }
 
 func (rules *fileRules) hiddenPath(name string) bool {
@@ -65,6 +84,17 @@ func (rules *fileRules) hiddenPath(name string) bool {
 	return false
 }
 
+// HiddenPath reports whether name is excluded from project-wide scans (search,
+// duplicates, indexing, Git root discovery) by either IgnoredNames or ExcludePatterns.
 func (f *Folder) HiddenPath(name string) bool { return f.project.fileRules().hiddenPath(name) }
+
+// HiddenInTree reports whether name should be completely omitted from the
+// Project Tree (matching IgnoredNames only; ExcludePatterns remain visible with
+// excluded styling).
+func (f *Folder) HiddenInTree(name string) bool { return f.project.fileRules().ignoredPath(name) }
+
+// ExcludedPath reports whether name (or one of its parent directories) matches
+// the project's ExcludePatterns.
+func (f *Folder) ExcludedPath(name string) bool { return f.project.fileRules().excludedPath(name) }
 
 func (f *Folder) IgnoredName(name string) bool { return f.project.fileRules().ignored(name) }

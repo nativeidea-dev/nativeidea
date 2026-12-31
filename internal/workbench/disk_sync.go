@@ -173,16 +173,9 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 	}
 	var localDirs []dirCheck
 	seenDirs := make(map[string]bool)
-	for _, name := range tree.expanded.Get() {
-		clean, ok := isLocalProjectDirPath(tree, name)
-		if !ok {
-			if forced {
-				tree.read(name)
-			}
-			continue
-		}
+	addLocalDir := func(clean string) {
 		if seenDirs[clean] {
-			continue
+			return
 		}
 		seenDirs[clean] = true
 		tree.reads[clean]++
@@ -191,6 +184,19 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 			prevEntries = prev.Entries
 		}
 		localDirs = append(localDirs, dirCheck{path: clean, id: tree.reads[clean], entries: prevEntries})
+	}
+	for _, name := range tree.expanded.Get() {
+		clean, ok := isLocalProjectDirPath(tree, name)
+		if !ok {
+			if forced {
+				tree.read(name)
+			}
+			continue
+		}
+		addLocalDir(clean)
+	}
+	if forced {
+		addLocalDir(".")
 	}
 
 	var gitRoots []string
@@ -211,7 +217,6 @@ func (w *workbench) runSyncProject(tree *projectTree, forced bool) {
 	if tree.remote != nil {
 		protected = tree.remoteProtectedDocuments()
 	}
-
 	var checks []diskCheck
 	seen := make(map[*document]bool)
 	for _, b := range w.allTabs() {

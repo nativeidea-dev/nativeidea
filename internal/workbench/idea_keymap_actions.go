@@ -94,6 +94,7 @@ var ideaKeymapActions = map[string]string{
 	"Debugger.RemoveAllBreakpointsInFile": "debug.removeAllBreakpointsInFile",
 	"ToggleBreakpointEnabled":             "debug.toggleBreakpointEnabled",
 	"SaveAll":                             "file.save",
+	"Synchronize":                         "project.refresh",
 	"ShowSettings":                        "file.settings",
 	"NewScratchFile":                      "file.newScratchFile",
 	"CloseContent":                        "editor.closeTab",

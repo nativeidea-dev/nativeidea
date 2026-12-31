@@ -1219,8 +1219,91 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 					Succeeded:   !stopped && err == nil,
 				})
 			}
+			if shouldRefreshProjectTreeAfterExecution(build, config) {
+				w.refreshProjectTreeAfterBuild(tree, config)
+			}
 		})
 	}()
+}
+
+func shouldRefreshProjectTreeAfterExecution(build bool, config goRunConfig) bool {
+	if build {
+		return true
+	}
+	switch config.TypeID {
+	case "maven", "gradle", "cargo-run", "cargo-test", "zig-run", "zig-test", "unreal-build", "xcode-build", "dotnet-publish":
+		return true
+	}
+	execBase := strings.ToLower(filepath.Base(strings.TrimSpace(config.Executable)))
+	switch execBase {
+	case "mvn", "mvnw", "mvnw.cmd", "mvn.cmd", "gradle", "gradlew", "gradlew.bat", "cargo", "cargo.exe":
+		return true
+	}
+	return false
+}
+
+// refreshProjectTreeAfterBuild re-reads only the project root, the build target's
+// module/working directory chain, and currently expanded directories so newly
+// generated build output folders (e.g. target/, build/, out/) appear immediately
+// without triggering a full-project Git/TODO/index rescan storm.
+func (w *workbench) refreshProjectTreeAfterBuild(tree *projectTree, config goRunConfig) {
+	if tree == nil || w.project.Get() != tree || w.closing.Get() {
+		return
+	}
+	seen := make(map[string]bool)
+	var dirs []string
+	addDir := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		if filepath.IsAbs(raw) {
+			rel, err := filepath.Rel(tree.root.Path, filepath.Clean(raw))
+			if err != nil {
+				return
+			}
+			raw = rel
+		}
+		clean := filepath.Clean(filepath.FromSlash(raw))
+		if clean == "." {
+			if !seen["."] {
+				seen["."] = true
+				dirs = append(dirs, ".")
+			}
+			return
+		}
+		if !filepath.IsLocal(clean) {
+			return
+		}
+		for cur := clean; cur != "." && cur != ""; cur = filepath.Dir(cur) {
+			if !seen[cur] {
+				seen[cur] = true
+				dirs = append(dirs, cur)
+			}
+		}
+		if !seen["."] {
+			seen["."] = true
+			dirs = append(dirs, ".")
+		}
+	}
+
+	addDir(".")
+	addDir(config.ModuleDir)
+	addDir(config.WorkingDirectory)
+	addDir(config.Task.Directory)
+	for _, expanded := range tree.expanded.Get() {
+		if isVirtualProjectTreeID(expanded) || expanded == externalLibrariesRootID || expanded == scratchRootID || strings.HasPrefix(expanded, externalJarPrefix) || filepath.IsAbs(expanded) {
+			continue
+		}
+		clean := filepath.Clean(expanded)
+		if (clean == "." || filepath.IsLocal(clean)) && !seen[clean] {
+			seen[clean] = true
+			dirs = append(dirs, clean)
+		}
+	}
+	for _, dir := range dirs {
+		tree.readDir(dir, dir != ".")
+	}
 }
 
 var (

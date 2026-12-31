@@ -507,6 +507,9 @@ func (t *projectTree) isSubmoduleFolder(id string, layout workspace.JVMProjectLa
 }
 
 func (t *projectTree) isExcludedFolderOrInside(id string, layout workspace.JVMProjectLayout) bool {
+	if strings.HasPrefix(id, "\x00") || filepath.IsAbs(id) || id == "." {
+		return false
+	}
 	rel := cleanTreeRelPath(id)
 	if rel == "" {
 		return false
@@ -515,5 +518,8 @@ func (t *projectTree) isExcludedFolderOrInside(id string, layout workspace.JVMPr
 		return false
 	}
 	_, role := layout.ContainingRootRole(rel)
-	return role == workspace.FolderRoleExcluded
+	if role == workspace.FolderRoleExcluded {
+		return true
+	}
+	return t.root != nil && t.root.ExcludedPath(rel)
 }

@@ -1,6 +1,28 @@
 package filetypes
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
+
+func TestDefaultIgnoredAndExcludePatterns(t *testing.T) {
+	var defaults Settings
+	ignored := defaults.IgnoredPatterns()
+	for _, want := range []string{".git", ".DS_Store", "*.pyc"} {
+		if !slices.Contains(ignored, want) {
+			t.Errorf("IgnoredPatterns() missing %q: %v", want, ignored)
+		}
+	}
+	if slices.Contains(ignored, "target") || slices.Contains(ignored, "**/target") {
+		t.Errorf("IgnoredPatterns() should not hide target from project tree: %v", ignored)
+	}
+	excluded := defaults.ExcludePatterns()
+	for _, want := range []string{"**/.git", "**/node_modules", "**/target"} {
+		if !slices.Contains(excluded, want) {
+			t.Errorf("ExcludePatterns() missing %q: %v", want, excluded)
+		}
+	}
+}
 
 func TestProjectAssociations(t *testing.T) {
 	var original Settings
