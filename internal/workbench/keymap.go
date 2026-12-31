@@ -124,7 +124,7 @@ func (w *workbench) bindWorkbenchActionKeys(cx *core.Scope) {
 			continue
 		}
 		switch a.id {
-		case findOpenInWindowID, renameEntryID, httpRunID, gitUnshelveSilentlyID, gitToggleAmendID, gitShowMessageHistoryID, duplicateLineActionID,
+		case findOpenInWindowID, renameEntryID, gitUnshelveSilentlyID, gitToggleAmendID, gitShowMessageHistoryID, duplicateLineActionID,
 			gitLogChangesShowDiffID, gitLogCopyCommitSubjectID, gitLogCopyRevisionID, gitLogEditMessageID,
 			gitLogGoToChildID, gitLogGoToParentID, gitLogGoToRefID, gitLogNewBranchID,
 			gitLogToggleBookmarkID, gitLogToggleBookmarkMnemonicID, gitLogFocusTextFilterID, gitLogRefreshID:

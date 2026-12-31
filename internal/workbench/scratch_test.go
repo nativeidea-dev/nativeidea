@@ -1,9 +1,6 @@
 package workbench
 
 import (
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -66,36 +63,4 @@ func TestScratchFileCreatesOutsideProjectAndRestores(t *testing.T) {
 	app.Press("id:project-entry.apply")
 	app.WaitFor("id:folder-entries >> role:treeitem review.go", uiWait)
 	app.WaitFor("id:breadcrumbs >> text:review.go", uiWait)
-}
-
-func TestHTTPNewScratchUsesProjectEnvironment(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, "scratch response")
-	}))
-	t.Cleanup(server.Close)
-	root := t.TempDir()
-	writeSearchFixture(t, root, "http-client.env.json", "{\"local\":{\"host\":"+strconv.Quote(server.URL)+"}}")
-	app := startLocalProject(t, root)
-	app.WaitFor("id:project-pane", uiWait)
-	app.Key("mod+shift+a")
-	app.WaitFor("id:find-action.query", uiWait)
-	app.Type("id:find-action.query", "http.newRequest")
-	app.Key("Enter")
-	app.WaitFor("id:folder-entries >> role:treeitem requests.http", uiWait)
-	app.WaitFor("id:http-toolbar", uiWait)
-	app.Focus("label:Code editor")
-	app.Key("mod+a")
-	app.Commit("label:Code editor", "GET {{host}}/fixture")
-	app.Press("id:http.environment")
-	app.WaitFor("role:option local", uiWait)
-	app.Press("role:option local")
-	app.Press("id:http.run")
-	app.WaitFor("id:http-result >> text:scratch response", uiWait)
-	app.Press("id:http-response.source")
-	app.WaitFor("id:breadcrumbs >> text:Scratches", uiWait)
-	if !strings.Contains(app.Find("id:document-name").Text, "requests.http") {
-		t.Fatal("response source did not return to the scratch request")
-	}
-	app.Key("mod+s")
-	app.WaitForGone("id:document-status", uiWait)
 }

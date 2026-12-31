@@ -1693,7 +1693,7 @@ func (idx *JavaHierarchyIndex) ensureSynced(ctx context.Context, root *Folder) e
 		slashRel := filepath.ToSlash(rel)
 		name := d.Name()
 		if d.IsDir() {
-			if endpointSkipDirs[name] || root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, true) {
+			if sourceScanSkipDirs[name] || root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, true) {
 				return filepath.SkipDir
 			}
 			return nil

@@ -1,11 +1,17 @@
 package workbench
 
 import (
+	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base/editor"
 )
+
+func isHTTPHighlightFile(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return ext == ".http" || ext == ".rest"
+}
 
 type httpHighlighter struct{}
 

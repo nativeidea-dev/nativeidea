@@ -24,6 +24,7 @@ import (
 )
 
 const (
+	servicesPaneID           = "services"
 	servicesDetailTabConsole = "console"
 	servicesDumpTabPrefix    = "threaddump:"
 	springLiveLogMaxBytes    = 64 << 10
@@ -75,7 +76,6 @@ type projectServices struct {
 
 	// Cached static Spring Boot application.* and Docker Compose metadata (loaded off engine goroutine)
 	springMetaLoaded    bool
-	httpHistoryLoaded   bool
 	springMetaReqID     uint64
 	springHasDefaultCfg *core.Signal[bool]
 	springDefaultInfo   *core.Signal[workspace.SpringBootServiceInfo]
@@ -137,7 +137,6 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		servicesGroupDocker,
 		servicesDockerSectionConts,
 		servicesGroupTomcat,
-		servicesGroupHTTP,
 	}
 	return &projectServices{
 		selectedNode:          core.NewSignal(cx, ""),
@@ -414,8 +413,6 @@ func (s *projectServices) selectNode(id string) {
 		}
 	case strings.HasPrefix(id, servicesTomcatPref):
 		parentGroup = servicesGroupTomcat
-	case strings.HasPrefix(id, servicesHTTPPrefix):
-		parentGroup = servicesGroupHTTP
 	case strings.HasPrefix(id, servicesGroupPrefix):
 		parentGroup = id
 	case strings.HasPrefix(id, servicesRunPrefix):
@@ -778,9 +775,6 @@ func (w *workbench) runningServicesCount(tree *projectTree) int {
 		}
 		total += len(activeRunIDs)
 	}
-	if tree.http != nil && tree.http.running.Get() != nil {
-		total++
-	}
 	return total
 }
 
@@ -852,9 +846,6 @@ func (w *workbench) hideGroupIfUnmanaged(tree *projectTree, groupID string) {
 		clearSel = true
 	}
 	if !clearSel && groupID == servicesGroupTomcat && strings.HasPrefix(sel, servicesTomcatPref) {
-		clearSel = true
-	}
-	if !clearSel && groupID == servicesGroupHTTP && strings.HasPrefix(sel, servicesHTTPPrefix) {
 		clearSel = true
 	}
 	if !clearSel && strings.HasPrefix(sel, servicesRunPrefix) {
@@ -961,17 +952,6 @@ func (w *workbench) selectDefaultServiceIfEmpty(tree *projectTree) {
 		if groupByType && svc.hasComposeFile.GetUntracked() {
 			svc.selectNode(servicesGroupDocker)
 			return
-		}
-	}
-	if tree.http != nil {
-		entries := tree.http.entries.GetUntracked()
-		httpRunning := tree.http.running.GetUntracked() != nil
-		if len(entries) > 0 || httpRunning || explicit[servicesGroupHTTP] {
-			if groupByType {
-				svc.selectNode(servicesGroupHTTP)
-			} else if len(entries) > 0 {
-				svc.selectNode(servicesHTTPPrefix + entries[0].ID)
-			}
 		}
 	}
 }
@@ -1125,13 +1105,6 @@ func (w *workbench) locateActiveServiceWithFocus(tree *projectTree, focus bool) 
 			}
 		}
 	}
-	// 5. Active HTTP request.
-	if tree.http != nil && tree.http.running.GetUntracked() != nil {
-		svc.showGroup(servicesGroupHTTP)
-		w.selectServiceNode(tree, servicesGroupHTTP)
-		finish()
-		return
-	}
 	if !focus {
 		return
 	}
@@ -1271,10 +1244,6 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 		if !svc.springMetaLoaded {
 			w.refreshSpringConfigMetadata(tree)
 		}
-		if !svc.httpHistoryLoaded && tree.http != nil {
-			svc.httpHistoryLoaded = true
-			w.refreshHTTPHistory(tree)
-		}
 		if !wasVisible {
 			if svc.alwaysSelectActive.GetUntracked() {
 				w.locateActiveServiceNoFocus(tree)
@@ -1360,15 +1329,11 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 			sel := svc.selectedNode.GetUntracked()
 			if cfgID, ok := strings.CutPrefix(sel, servicesRunPrefix); ok && cfgID != "" {
 				cfg, hasCfg := w.findRunConfigByID(tree, cfgID)
-				serviceName := cfg.Name
 				var baseURL string
 				if (hasCfg && cfg.TypeID == "spring-boot") || cfgID == "spring-default" {
 					for _, sb := range w.springBootServicesList(tree) {
 						if sb.ConfigID == cfgID {
 							baseURL = sb.BaseURL
-							if sb.Name != "" {
-								serviceName = sb.Name
-							}
 							break
 						}
 					}
@@ -1384,18 +1349,8 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 				}
 				if baseURL != "" {
 					urlCopy := baseURL
-					nameCopy := firstNonEmpty(serviceName, cfgID)
 					items = append(items,
 						desktop.MenuItem{Label: tr.ServicesOpenInBrowser(), Icon: menuIcon(icons.ExternalLink), OnSelect: func() { w.cx.OpenURL(urlCopy, nil) }},
-						desktop.MenuItem{Label: tr.EndpointsOpenInHTTPClient(), Icon: menuIcon(icons.HTTPClient), OnSelect: func() {
-							w.openEndpointInHTTPClient(tree, workspace.Endpoint{
-								Method:    "GET",
-								Path:      "/",
-								BaseURL:   urlCopy,
-								Framework: "Spring",
-								Handler:   nameCopy,
-							})
-						}},
 						desktop.MenuItem{Label: tr.ServicesCopyBaseURL(), Icon: menuIcon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(urlCopy) }},
 					)
 				}
@@ -1517,10 +1472,6 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 			return w.servicesDockerContainerView(cx, tree, strings.TrimPrefix(sel, servicesDockerPref))
 		case sel == servicesGroupTomcat || strings.HasPrefix(sel, servicesTomcatPref):
 			return w.tomcatServicesView(cx, tree)
-		case sel == servicesGroupHTTP:
-			return w.servicesHTTPHistoryDashboard(cx, tree)
-		case strings.HasPrefix(sel, servicesHTTPPrefix):
-			return w.servicesHTTPExchangeDetailView(cx, tree, strings.TrimPrefix(sel, servicesHTTPPrefix))
 		case strings.HasPrefix(sel, servicesRunPrefix):
 			cfgID := strings.TrimPrefix(sel, servicesRunPrefix)
 			return w.servicesRunDetailView(cx, tree, cfgID)
@@ -1858,7 +1809,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		menuIcon := func(icon glyph) desktop.MenuIcon { return desktop.MenuIcon{SVG: icon.SVG(cx.Dark(), 16)} }
 		runSess, dbgSess, useDebug := sessions()
 		_, hasCfg := currentConfig()
-		serviceName, baseURL := currentServiceMeta()
+		_, baseURL := currentServiceMeta()
 		var items []desktop.MenuItem
 		if hasCfg {
 			items = append(items, desktop.MenuItem{
@@ -1886,15 +1837,6 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 			items = append(items,
 				desktop.MenuItem{Separator: true},
 				desktop.MenuItem{Label: tr.ServicesOpenInBrowser(), Icon: menuIcon(icons.ExternalLink), OnSelect: func() { w.cx.OpenURL(urlCopy, nil) }},
-				desktop.MenuItem{Label: tr.EndpointsOpenInHTTPClient(), Icon: menuIcon(icons.HTTPClient), OnSelect: func() {
-					w.openEndpointInHTTPClient(tree, workspace.Endpoint{
-						Method:    "GET",
-						Path:      "/",
-						BaseURL:   urlCopy,
-						Framework: "Spring",
-						Handler:   serviceName,
-					})
-				}},
 				desktop.MenuItem{Label: tr.ServicesCopyBaseURL(), Icon: menuIcon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(urlCopy) }},
 			)
 		}

@@ -301,13 +301,9 @@ var Parameters = map[string][]string{
 	"ExecutionExitCode":                             {"code"},
 	"ExecutionFailed":                               {"reason"},
 	"ProjectFileTemplateName":                       {"extension"},
-	"HttpFailed":                                    {"reason"},
-	"HttpTemplateVariableUsage":                     {"example"},
-	"HttpHistoryFailed":                             {"reason"},
 	"HttpResponseBytes":                             {"size"},
 	"HttpResponseKilobytes":                         {"size"},
 	"HttpResponseMegabytes":                         {"size"},
-	"HttpHeaderTime":                                {"duration"},
 	"SettingsEditorSchemeImported":                  {"name", "count"},
 	"SettingsEditorSchemeImportFailed":              {"reason"},
 	"SettingsEditorSchemeExported":                  {"name"},
@@ -550,7 +546,6 @@ var Parameters = map[string][]string{
 	"DapMissingInstallDone":                         {"name", "version"},
 	"DapMissingInstallFailed":                       {"name", "reason"},
 	"DebugStartingAdapter":                          {"name"},
-	"EndpointsSavedSpec":                            {"file"},
 	"ProfilerLoading":                               {"name"},
 	"ProfilerRunning":                               {"name"},
 	"ServicesDockerCount":                           {"count"},
@@ -677,7 +672,6 @@ var Parameters = map[string][]string{
 	"ServicesThreadDumpFailed":                      {"reason"},
 	"ServicesActuatorLastUpdated":                   {"time_"},
 	"ServicesBeansCount":                            {"visible", "total"},
-	"ServicesHTTPHistorySummary":                    {"total", "errors"},
 	"GitLogMetaOnDate":                              {"date"},
 	"GitLogMetaCommittedBy":                         {"committer"},
 }
@@ -930,13 +924,9 @@ type Translation struct {
 	ExecutionExitCode                             func(code string) string
 	ExecutionFailed                               func(reason string) string
 	ProjectFileTemplateName                       func(extension string) string
-	HttpFailed                                    func(reason string) string
-	HttpTemplateVariableUsage                     func(example string) string
-	HttpHistoryFailed                             func(reason string) string
 	HttpResponseBytes                             func(size string) string
 	HttpResponseKilobytes                         func(size string) string
 	HttpResponseMegabytes                         func(size string) string
-	HttpHeaderTime                                func(duration string) string
 	SettingsEditorSchemeImported                  func(name string, count string) string
 	SettingsEditorSchemeImportFailed              func(reason string) string
 	SettingsEditorSchemeExported                  func(name string) string
@@ -1179,7 +1169,6 @@ type Translation struct {
 	DapMissingInstallDone                         func(name string, version string) string
 	DapMissingInstallFailed                       func(name string, reason string) string
 	DebugStartingAdapter                          func(name string) string
-	EndpointsSavedSpec                            func(file string) string
 	ProfilerLoading                               func(name string) string
 	ProfilerRunning                               func(name string) string
 	ServicesDockerCount                           func(count string) string
@@ -1306,7 +1295,6 @@ type Translation struct {
 	ServicesThreadDumpFailed                      func(reason string) string
 	ServicesActuatorLastUpdated                   func(time_ string) string
 	ServicesBeansCount                            func(visible string, total string) string
-	ServicesHTTPHistorySummary                    func(total string, errors string) string
 	GitLogMetaOnDate                              func(date string) string
 	GitLogMetaCommittedBy                         func(committer string) string
 }
@@ -3064,43 +3052,12 @@ const (
 	textHideToolWindow
 	textToolsMenu
 	textServices
-	textHttpClient
 	textScratches
 	textNewScratch
 	textChooseScratchLanguage
-	textRequiresHTTPFile
-	textRunHTTPRequest
-	textRunAllHTTPRequests
-	textNewHTTPRequest
-	textCopyAsCurl
-	textHttpPublicEnvironment
-	textHttpPrivateEnvironment
 	textStopHTTPRequest
 	textNoHTTPRequestRunning
-	textHttpExampleRequest
-	textHttpTemplateEnvironmentFiles
-	textHttpSending
 	textHttpStopped
-	textNoHTTPRequestAtCaret
-	textHttpRunWith
-	textHttpEnvironment
-	textHttpNoEnvironment
-	textHttpReloadEnvironments
-	textHttpAddEnvironment
-	textResizeHTTPResponse
-	textHttpResponseHistory
-	textNoHTTPResponses
-	textLoadingHTTPResponse
-	textReloadHTTPHistory
-	textHttpHistoryErrorStatus
-	textHttpResponse
-	textHttpHeaders
-	textHttpRequest
-	textHttpRaw
-	textHttpBodyTruncated
-	textHttpResponseBody
-	textHttpBinaryResponse
-	textFindInHTTPResponse
 	textOpenRequestSource
 	textSettings
 	textSettingsMenu
@@ -5233,86 +5190,6 @@ const (
 	textRefresh
 	textAdd
 	textNone
-	textEndpoints
-	textEndpointsScanning
-	textEndpointsFilterPlaceholder
-	textEndpointsMethodFilter
-	textEndpointsFrameworkFilter
-	textEndpointsAllMethods
-	textEndpointsAllFrameworks
-	textEndpointsRefresh
-	textEndpointsOpenInHTTPClient
-	textEndpointsEmpty
-	textEndpointsModuleFilter
-	textEndpointsAllModules
-	textEndpointsTypeFilter
-	textEndpointsAllTypes
-	textEndpointsDirectionFilter
-	textEndpointsDirectionAll
-	textEndpointsDirectionServer
-	textEndpointsDirectionClient
-	textEndpointsDirectionSpec
-	textEndpointsGroupBy
-	textEndpointsGroupNone
-	textEndpointsGroupModule
-	textEndpointsGroupFramework
-	textEndpointsGroupType
-	textEndpointsGroupFile
-	textEndpointsGroupPrefix
-	textEndpointsExpandAll
-	textEndpointsCollapseAll
-	textEndpointsExportOpenAPI
-	textEndpointsExportOpenAPIYAML
-	textEndpointsExportOpenAPIJSON
-	textEndpointsCopyFullOpenAPIYAML
-	textEndpointsCopyFullOpenAPIJSON
-	textEndpointsSaveOpenAPIYAML
-	textEndpointsSaveOpenAPIJSON
-	textEndpointsViewOptions
-	textEndpointsShowDetails
-	textEndpointsSplitSideBySide
-	textEndpointsSplitTopBottom
-	textEndpointsAutoscrollToSource
-	textEndpointsJumpToSource
-	textEndpointsGenerateHTTPRequest
-	textEndpointsRunRequest
-	textEndpointsCopyURL
-	textEndpointsCopyPath
-	textEndpointsCopyCurl
-	textEndpointsOpenInBrowser
-	textEndpointsShowOpenAPI
-	textEndpointsTabDocumentation
-	textEndpointsTabHTTPClient
-	textEndpointsTabOpenAPI
-	textEndpointsTabExamples
-	textEndpointsSelectPrompt
-	textEndpointsBaseURL
-	textEndpointsSource
-	textEndpointsProtocol
-	textEndpointsDeprecated
-	textEndpointsConsumes
-	textEndpointsProduces
-	textEndpointsTags
-	textEndpointsParameters
-	textEndpointsNoParameters
-	textEndpointsParamName
-	textEndpointsParamIn
-	textEndpointsParamType
-	textEndpointsParamRequired
-	textEndpointsParamDefault
-	textEndpointsRequestBody
-	textEndpointsSamplePayload
-	textEndpointsResponses
-	textEndpointsResetRequest
-	textEndpointsCopySpec
-	textEndpointsOpenSpecInEditor
-	textEndpointsCopyExample
-	textEndpointsExampleLanguage
-	textEndpointsResizeDetail
-	textEndpointsRestrictedRun
-	textEndpointsYes
-	textEndpointsNo
-	textEndpointsRequiredBadge
 	textProfiler
 	textProfilerOpenSnapshot
 	textRunWithProfiler
@@ -6942,7 +6819,6 @@ const (
 	textServicesAddRunConfig
 	textServicesAddDockerConnection
 	textServicesAddTomcatServer
-	textServicesAddHTTPRequest
 	textServicesEditConfiguration
 	textServicesViewOptions
 	textServicesGroupByType
@@ -6985,7 +6861,6 @@ const (
 	textServicesForceStop
 	textServicesPrevStackTrace
 	textServicesNextStackTrace
-	textServicesHTTPRequests
 	textServicesNoServices
 	textServicesJumpToDebug
 	textServicesDebugMode
@@ -7022,9 +6897,10 @@ const (
 	textServicesHealthDetails
 	textServicesHealthNoComponents
 	textServicesMappingsFilterPlaceholder
+	textServicesMappingsMethodFilter
+	textServicesMappingsAllMethods
 	textServicesMappingsShowFramework
 	textServicesMappingsEmpty
-	textServicesMappingsFallbackBanner
 	textServicesMappingsHandler
 	textServicesMappingsProduces
 	textServicesMappingsConsumes
@@ -7052,11 +6928,6 @@ const (
 	textServicesPerformanceHeap
 	textServicesPerformanceRSS
 	textServicesPerformanceUnavailable
-	textSettingsGutterEndpoints
-	textGoToURLMapping
-	textEndpointsShowInToolWindow
-	textEndpointsFindUsages
-	textEndpointsSearchPlaceholder
 	textServicesDockerContainers
 	textServicesDockerImages
 	textServicesDockerVolumes
@@ -7085,10 +6956,6 @@ const (
 	textServicesDockerBlockIO
 	textServicesDockerPIDs
 	textServicesDockerStatsStopped
-	textServicesHTTPRerun
-	textServicesHTTPOpenSource
-	textServicesHTTPCopyCurl
-	textServicesHTTPClearHistory
 	textServicesTomcatTabServer
 	textServicesTomcatTabDeployment
 	textServicesTomcatTabConfiguration
@@ -8863,43 +8730,12 @@ var keyOfText = [numTexts]string{
 	"hideToolWindow",
 	"toolsMenu",
 	"services",
-	"httpClient",
 	"scratches",
 	"newScratch",
 	"chooseScratchLanguage",
-	"requiresHTTPFile",
-	"runHTTPRequest",
-	"runAllHTTPRequests",
-	"newHTTPRequest",
-	"copyAsCurl",
-	"httpPublicEnvironment",
-	"httpPrivateEnvironment",
 	"stopHTTPRequest",
 	"noHTTPRequestRunning",
-	"httpExampleRequest",
-	"httpTemplateEnvironmentFiles",
-	"httpSending",
 	"httpStopped",
-	"noHTTPRequestAtCaret",
-	"httpRunWith",
-	"httpEnvironment",
-	"httpNoEnvironment",
-	"httpReloadEnvironments",
-	"httpAddEnvironment",
-	"resizeHTTPResponse",
-	"httpResponseHistory",
-	"noHTTPResponses",
-	"loadingHTTPResponse",
-	"reloadHTTPHistory",
-	"httpHistoryErrorStatus",
-	"httpResponse",
-	"httpHeaders",
-	"httpRequest",
-	"httpRaw",
-	"httpBodyTruncated",
-	"httpResponseBody",
-	"httpBinaryResponse",
-	"findInHTTPResponse",
 	"openRequestSource",
 	"settings",
 	"settingsMenu",
@@ -11032,86 +10868,6 @@ var keyOfText = [numTexts]string{
 	"refresh",
 	"add",
 	"none",
-	"endpoints",
-	"endpointsScanning",
-	"endpointsFilterPlaceholder",
-	"endpointsMethodFilter",
-	"endpointsFrameworkFilter",
-	"endpointsAllMethods",
-	"endpointsAllFrameworks",
-	"endpointsRefresh",
-	"endpointsOpenInHTTPClient",
-	"endpointsEmpty",
-	"endpointsModuleFilter",
-	"endpointsAllModules",
-	"endpointsTypeFilter",
-	"endpointsAllTypes",
-	"endpointsDirectionFilter",
-	"endpointsDirectionAll",
-	"endpointsDirectionServer",
-	"endpointsDirectionClient",
-	"endpointsDirectionSpec",
-	"endpointsGroupBy",
-	"endpointsGroupNone",
-	"endpointsGroupModule",
-	"endpointsGroupFramework",
-	"endpointsGroupType",
-	"endpointsGroupFile",
-	"endpointsGroupPrefix",
-	"endpointsExpandAll",
-	"endpointsCollapseAll",
-	"endpointsExportOpenAPI",
-	"endpointsExportOpenAPIYAML",
-	"endpointsExportOpenAPIJSON",
-	"endpointsCopyFullOpenAPIYAML",
-	"endpointsCopyFullOpenAPIJSON",
-	"endpointsSaveOpenAPIYAML",
-	"endpointsSaveOpenAPIJSON",
-	"endpointsViewOptions",
-	"endpointsShowDetails",
-	"endpointsSplitSideBySide",
-	"endpointsSplitTopBottom",
-	"endpointsAutoscrollToSource",
-	"endpointsJumpToSource",
-	"endpointsGenerateHTTPRequest",
-	"endpointsRunRequest",
-	"endpointsCopyURL",
-	"endpointsCopyPath",
-	"endpointsCopyCurl",
-	"endpointsOpenInBrowser",
-	"endpointsShowOpenAPI",
-	"endpointsTabDocumentation",
-	"endpointsTabHTTPClient",
-	"endpointsTabOpenAPI",
-	"endpointsTabExamples",
-	"endpointsSelectPrompt",
-	"endpointsBaseURL",
-	"endpointsSource",
-	"endpointsProtocol",
-	"endpointsDeprecated",
-	"endpointsConsumes",
-	"endpointsProduces",
-	"endpointsTags",
-	"endpointsParameters",
-	"endpointsNoParameters",
-	"endpointsParamName",
-	"endpointsParamIn",
-	"endpointsParamType",
-	"endpointsParamRequired",
-	"endpointsParamDefault",
-	"endpointsRequestBody",
-	"endpointsSamplePayload",
-	"endpointsResponses",
-	"endpointsResetRequest",
-	"endpointsCopySpec",
-	"endpointsOpenSpecInEditor",
-	"endpointsCopyExample",
-	"endpointsExampleLanguage",
-	"endpointsResizeDetail",
-	"endpointsRestrictedRun",
-	"endpointsYes",
-	"endpointsNo",
-	"endpointsRequiredBadge",
 	"profiler",
 	"profilerOpenSnapshot",
 	"runWithProfiler",
@@ -12741,7 +12497,6 @@ var keyOfText = [numTexts]string{
 	"servicesAddRunConfig",
 	"servicesAddDockerConnection",
 	"servicesAddTomcatServer",
-	"servicesAddHTTPRequest",
 	"servicesEditConfiguration",
 	"servicesViewOptions",
 	"servicesGroupByType",
@@ -12784,7 +12539,6 @@ var keyOfText = [numTexts]string{
 	"servicesForceStop",
 	"servicesPrevStackTrace",
 	"servicesNextStackTrace",
-	"servicesHTTPRequests",
 	"servicesNoServices",
 	"servicesJumpToDebug",
 	"servicesDebugMode",
@@ -12821,9 +12575,10 @@ var keyOfText = [numTexts]string{
 	"servicesHealthDetails",
 	"servicesHealthNoComponents",
 	"servicesMappingsFilterPlaceholder",
+	"servicesMappingsMethodFilter",
+	"servicesMappingsAllMethods",
 	"servicesMappingsShowFramework",
 	"servicesMappingsEmpty",
-	"servicesMappingsFallbackBanner",
 	"servicesMappingsHandler",
 	"servicesMappingsProduces",
 	"servicesMappingsConsumes",
@@ -12851,11 +12606,6 @@ var keyOfText = [numTexts]string{
 	"servicesPerformanceHeap",
 	"servicesPerformanceRSS",
 	"servicesPerformanceUnavailable",
-	"settingsGutterEndpoints",
-	"goToURLMapping",
-	"endpointsShowInToolWindow",
-	"endpointsFindUsages",
-	"endpointsSearchPlaceholder",
 	"servicesDockerContainers",
 	"servicesDockerImages",
 	"servicesDockerVolumes",
@@ -12884,10 +12634,6 @@ var keyOfText = [numTexts]string{
 	"servicesDockerBlockIO",
 	"servicesDockerPIDs",
 	"servicesDockerStatsStopped",
-	"servicesHTTPRerun",
-	"servicesHTTPOpenSource",
-	"servicesHTTPCopyCurl",
-	"servicesHTTPClearHistory",
 	"servicesTomcatTabServer",
 	"servicesTomcatTabDeployment",
 	"servicesTomcatTabConfiguration",
@@ -14660,43 +14406,12 @@ Resize test results
 Hide Tool Window
 Tools
 Services
-HTTP Client
 Scratches
 New Scratch File…
 Choose Scratch Language
-Open an HTTP request file first.
-Run HTTP Request at Caret
-Run All HTTP Requests in File
-New HTTP Request
-Convert to cURL and Copy
-Add Environment to Public File
-Add Environment to Private File
 Stop Request
 No request is running.
-Example request
-Variables come from http-client.env.json / http-client.private.env.json
-Sending request…
 Request stopped
-No HTTP request at the caret.
-Run with
-Environment
-No Environment
-Reload Environments
-Add Environment File
-Resize request history
-Response History
-No responses
-Loading response…
-Reload History
-ERR
-Response
-Headers
-Request
-Raw
-The response preview is truncated.
-Response Body
-Binary response
-Find in Response
 Open Request Source
 Settings
 Settings…
@@ -15425,7 +15140,7 @@ Open Configuration File
 Restart Schema Discovery
 No GraphQL configuration was found.
 Open a GraphQL file first.
-Open a Go, GraphQL or HTTP request file first.
+Open a Go or GraphQL file first.
 Open a Go or GraphQL file first.
 Execute GraphQL
 Running GraphQL query…
@@ -16829,86 +16544,6 @@ Kotlin Test
 Refresh
 Add
 None
-Endpoints
-Scanning…
-Filter endpoints…
-HTTP Method
-Framework
-All methods
-All frameworks
-Refresh Endpoints
-Open in HTTP Client
-No endpoints found in this project.
-Module
-All modules
-Type
-All types
-Scope
-All scopes
-Server
-Client
-Specification
-Group By
-None
-Module
-Framework
-Type
-File
-Path Prefix
-Expand All
-Collapse All
-Export OpenAPI
-Open Full OpenAPI Spec (YAML)
-Open Full OpenAPI Spec (JSON)
-Copy Full OpenAPI Spec (YAML)
-Copy Full OpenAPI Spec (JSON)
-Save openapi.yaml to Project
-Save openapi.json to Project
-View Options
-Show Details
-Split Side by Side
-Split Top and Bottom
-Navigate with Single Click
-Jump to Source
-Generate Request in HTTP Client
-Run Request
-Copy URL
-Copy Path
-Copy as cURL
-Open in Browser
-Show OpenAPI Specification
-Documentation
-HTTP Client
-OpenAPI
-Examples
-Select an endpoint to inspect documentation, run HTTP requests, or view OpenAPI.
-Base URL
-Source
-Protocol
-Deprecated
-Consumes
-Produces
-Tags
-Parameters
-No parameters
-Name
-In
-Type
-Required
-Default
-Request Body
-Sample Payload
-Responses
-Reset Request
-Copy Specification
-Open in Editor
-Copy Example
-Language
-Resize Endpoints Detail
-Running HTTP requests or opening URLs is disabled in Restricted Mode. Trust the project to continue.
-Yes
-No
-required
 Profiler
 Open Profile Snapshot…
 Run with Profiler
@@ -18538,7 +18173,6 @@ Run Configuration Type…
 Add Run Configuration…
 Docker Connection
 Tomcat Server
-HTTP Request
 Edit Configuration
 View Options
 Group Services by Type
@@ -18581,7 +18215,6 @@ Exit
 Force Stop
 Previous Stack Trace
 Next Stack Trace
-HTTP Requests
 No services configured. Click + to add a service or run configuration type.
 Open in Debug Tool Window
 Debugging
@@ -18618,9 +18251,10 @@ Components
 Details
 No health components reported.
 Filter mappings…
+HTTP Method
+All methods
 Show Framework Mappings
 No matching request mappings.
-Live Actuator mappings unavailable — showing static source endpoints.
 Handler
 Produces
 Consumes
@@ -18648,11 +18282,6 @@ Threads
 Heap
 RSS
 Process metrics unavailable for this session.
-Endpoints
-Go to URL Mapping…
-Show in Endpoints
-Find Usages
-Search endpoints or URLs…
 Containers
 Images
 Volumes
@@ -18681,10 +18310,6 @@ Network I/O
 Block I/O
 PIDs
 Start the container to view live Docker stats.
-Rerun Request
-Open Source
-Copy as cURL
-Clear History
 Server
 Deployment
 Configuration
@@ -20457,43 +20082,12 @@ Go 包
 隐藏工具窗口
 工具
 服务
-HTTP 客户端
 临时文件
 新建临时文件…
 选择临时文件语言
-请先打开 HTTP 请求文件。
-运行光标处的 HTTP 请求
-运行文件中的所有 HTTP 请求
-新建 HTTP 请求
-转换为 cURL 并复制
-添加公共环境文件
-添加私有环境文件
 停止请求
 没有正在发送的请求。
-示例请求
-变量来自 http-client.env.json / http-client.private.env.json
-正在发送请求…
 请求已停止
-光标处没有 HTTP 请求。
-运行环境
-环境
-无环境
-重新加载环境
-添加环境文件
-调整请求历史大小
-响应历史
-没有响应
-正在加载响应…
-重新加载历史记录
-错误
-响应
-响应头
-请求
-原始内容
-响应预览已截断。
-响应正文
-二进制响应
-在响应中查找
 打开请求源码
 设置
 设置…
@@ -21222,7 +20816,7 @@ GraphQL
 重新发现架构
 未找到 GraphQL 配置。
 请先打开 GraphQL 文件。
-请先打开 Go、GraphQL 或 HTTP 请求文件。
+请先打开 Go 或 GraphQL 文件。
 请先打开 Go 或 GraphQL 文件。
 执行 GraphQL
 正在执行 GraphQL 查询…
@@ -22626,86 +22220,6 @@ Kotlin 测试
 刷新
 添加
 无
-端点
-正在扫描…
-筛选端点…
-HTTP 方法
-框架
-所有方法
-所有框架
-刷新端点
-在 HTTP 客户端中打开
-此项目中未找到端点。
-模块
-所有模块
-类型
-所有类型
-范围
-全部范围
-服务端
-客户端
-规范
-分组方式
-无分组
-模块
-框架
-协议类型
-文件
-路径前缀
-全部展开
-全部折叠
-导出 OpenAPI
-打开完整 OpenAPI 规范 (YAML)
-打开完整 OpenAPI 规范 (JSON)
-复制完整 OpenAPI 规范 (YAML)
-复制完整 OpenAPI 规范 (JSON)
-保存 openapi.yaml 到项目
-保存 openapi.json 到项目
-视图选项
-显示详情面板
-左右分栏
-上下分栏
-单击定位源码
-跳转到源码
-在 HTTP 客户端中生成请求
-运行请求
-复制 URL
-复制路径
-复制为 cURL
-在浏览器中打开
-查看 OpenAPI 规范
-文档
-HTTP 客户端
-OpenAPI
-示例
-选择一个端点以查看文档、运行 HTTP 请求或预览 OpenAPI 规范。
-基础 URL
-源码
-协议
-已弃用
-接收类型
-返回类型
-标签
-参数
-无参数
-名称
-位置
-类型
-必填
-默认值
-请求体
-示例载荷
-响应
-重置请求
-复制规范
-在编辑器中打开
-复制示例
-语言
-调整端点详情面板大小
-受限模式下已禁用运行 HTTP 请求或打开链接。请先信任此项目。
-是
-否
-必填
 性能分析器
 打开性能快照…
 使用性能分析器运行
@@ -24335,7 +23849,6 @@ Git 更改
 添加运行配置…
 Docker 连接
 Tomcat 服务器
-HTTP 请求
 编辑配置
 视图选项
 按类型对服务分组
@@ -24378,7 +23891,6 @@ HTTP 请求
 强制停止
 上一个堆栈跟踪
 下一个堆栈跟踪
-HTTP 请求
 暂无服务。点击 + 添加服务或运行配置类型。
 在“调试”工具窗口中打开
 调试中
@@ -24415,9 +23927,10 @@ Spring Boot Actuator 端点不可用
 明细
 未报告健康组件。
 筛选映射…
+HTTP 方法
+所有方法
 显示框架映射
 没有匹配的请求映射。
-实时 Actuator 映射不可用，当前显示静态源码端点。
 处理器
 响应类型
 请求类型
@@ -24445,11 +23958,6 @@ CPU 使用率
 堆内存
 常驻内存 (RSS)
 当前会话无法采集进程指标。
-端点
-转到 URL 映射…
-在端点中显示
-查找用法
-搜索端点或 URL…
 容器
 镜像
 卷
@@ -24478,10 +23986,6 @@ Compose 服务栈
 磁盘 I/O
 进程数
 启动容器以查看实时 Docker 统计信息。
-重新发送请求
-打开源文件
-复制为 cURL
-清空历史记录
 服务器
 部署
 配置
@@ -24817,13 +24321,9 @@ func init() {
 		i18n.MessageSpec{Key: "executionExitCode", Params: []i18n.Param{{Name: "code", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "executionFailed", Params: []i18n.Param{{Name: "reason", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "projectFileTemplateName", Params: []i18n.Param{{Name: "extension", Kind: i18n.ParamString}}},
-		i18n.MessageSpec{Key: "httpFailed", Params: []i18n.Param{{Name: "reason", Kind: i18n.ParamString}}},
-		i18n.MessageSpec{Key: "httpTemplateVariableUsage", Params: []i18n.Param{{Name: "example", Kind: i18n.ParamString}}},
-		i18n.MessageSpec{Key: "httpHistoryFailed", Params: []i18n.Param{{Name: "reason", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "httpResponseBytes", Params: []i18n.Param{{Name: "size", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "httpResponseKilobytes", Params: []i18n.Param{{Name: "size", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "httpResponseMegabytes", Params: []i18n.Param{{Name: "size", Kind: i18n.ParamString}}},
-		i18n.MessageSpec{Key: "httpHeaderTime", Params: []i18n.Param{{Name: "duration", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "settingsEditorSchemeImported", Params: []i18n.Param{{Name: "name", Kind: i18n.ParamString}, {Name: "count", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "settingsEditorSchemeImportFailed", Params: []i18n.Param{{Name: "reason", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "settingsEditorSchemeExported", Params: []i18n.Param{{Name: "name", Kind: i18n.ParamString}}},
@@ -25066,7 +24566,6 @@ func init() {
 		i18n.MessageSpec{Key: "dapMissingInstallDone", Params: []i18n.Param{{Name: "name", Kind: i18n.ParamString}, {Name: "version", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "dapMissingInstallFailed", Params: []i18n.Param{{Name: "name", Kind: i18n.ParamString}, {Name: "reason", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "debugStartingAdapter", Params: []i18n.Param{{Name: "name", Kind: i18n.ParamString}}},
-		i18n.MessageSpec{Key: "endpointsSavedSpec", Params: []i18n.Param{{Name: "file", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "profilerLoading", Params: []i18n.Param{{Name: "name", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "profilerRunning", Params: []i18n.Param{{Name: "name", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "servicesDockerCount", Params: []i18n.Param{{Name: "count", Kind: i18n.ParamString}}},
@@ -25193,7 +24692,6 @@ func init() {
 		i18n.MessageSpec{Key: "servicesThreadDumpFailed", Params: []i18n.Param{{Name: "reason", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "servicesActuatorLastUpdated", Params: []i18n.Param{{Name: "time", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "servicesBeansCount", Params: []i18n.Param{{Name: "visible", Kind: i18n.ParamString}, {Name: "total", Kind: i18n.ParamString}}},
-		i18n.MessageSpec{Key: "servicesHTTPHistorySummary", Params: []i18n.Param{{Name: "total", Kind: i18n.ParamString}, {Name: "errors", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitLogMetaOnDate", Params: []i18n.Param{{Name: "date", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitLogMetaCommittedBy", Params: []i18n.Param{{Name: "committer", Kind: i18n.ParamString}}},
 	)
@@ -25955,15 +25453,6 @@ func Supply(lang string, t Translation) {
 	if t.ProjectFileTemplateName != nil {
 		s.ProjectFileTemplateName = t.ProjectFileTemplateName
 	}
-	if t.HttpFailed != nil {
-		s.HttpFailed = t.HttpFailed
-	}
-	if t.HttpTemplateVariableUsage != nil {
-		s.HttpTemplateVariableUsage = t.HttpTemplateVariableUsage
-	}
-	if t.HttpHistoryFailed != nil {
-		s.HttpHistoryFailed = t.HttpHistoryFailed
-	}
 	if t.HttpResponseBytes != nil {
 		s.HttpResponseBytes = t.HttpResponseBytes
 	}
@@ -25972,9 +25461,6 @@ func Supply(lang string, t Translation) {
 	}
 	if t.HttpResponseMegabytes != nil {
 		s.HttpResponseMegabytes = t.HttpResponseMegabytes
-	}
-	if t.HttpHeaderTime != nil {
-		s.HttpHeaderTime = t.HttpHeaderTime
 	}
 	if t.SettingsEditorSchemeImported != nil {
 		s.SettingsEditorSchemeImported = t.SettingsEditorSchemeImported
@@ -26702,9 +26188,6 @@ func Supply(lang string, t Translation) {
 	if t.DebugStartingAdapter != nil {
 		s.DebugStartingAdapter = t.DebugStartingAdapter
 	}
-	if t.EndpointsSavedSpec != nil {
-		s.EndpointsSavedSpec = t.EndpointsSavedSpec
-	}
 	if t.ProfilerLoading != nil {
 		s.ProfilerLoading = t.ProfilerLoading
 	}
@@ -27082,9 +26565,6 @@ func Supply(lang string, t Translation) {
 	}
 	if t.ServicesBeansCount != nil {
 		s.ServicesBeansCount = t.ServicesBeansCount
-	}
-	if t.ServicesHTTPHistorySummary != nil {
-		s.ServicesHTTPHistorySummary = t.ServicesHTTPHistorySummary
 	}
 	if t.GitLogMetaOnDate != nil {
 		s.GitLogMetaOnDate = t.GitLogMetaOnDate
@@ -51591,13 +51071,6 @@ func Services(cx *core.Scope) string { return textFor(cx, textServices) }
 // Services is the package's Services in the language of msgs.
 func (msgs Messages) Services() string { return msgs.text(textServices) }
 
-// HttpClient says "HTTP Client"
-// in the language the app shows under cx.
-func HttpClient(cx *core.Scope) string { return textFor(cx, textHttpClient) }
-
-// HttpClient is the package's HttpClient in the language of msgs.
-func (msgs Messages) HttpClient() string { return msgs.text(textHttpClient) }
-
 // Scratches says "Scratches"
 // in the language the app shows under cx.
 func Scratches(cx *core.Scope) string { return textFor(cx, textScratches) }
@@ -51619,55 +51092,6 @@ func ChooseScratchLanguage(cx *core.Scope) string { return textFor(cx, textChoos
 // ChooseScratchLanguage is the package's ChooseScratchLanguage in the language of msgs.
 func (msgs Messages) ChooseScratchLanguage() string { return msgs.text(textChooseScratchLanguage) }
 
-// RequiresHTTPFile says "Open an HTTP request file first."
-// in the language the app shows under cx.
-func RequiresHTTPFile(cx *core.Scope) string { return textFor(cx, textRequiresHTTPFile) }
-
-// RequiresHTTPFile is the package's RequiresHTTPFile in the language of msgs.
-func (msgs Messages) RequiresHTTPFile() string { return msgs.text(textRequiresHTTPFile) }
-
-// RunHTTPRequest says "Run HTTP Request at Caret"
-// in the language the app shows under cx.
-func RunHTTPRequest(cx *core.Scope) string { return textFor(cx, textRunHTTPRequest) }
-
-// RunHTTPRequest is the package's RunHTTPRequest in the language of msgs.
-func (msgs Messages) RunHTTPRequest() string { return msgs.text(textRunHTTPRequest) }
-
-// RunAllHTTPRequests says "Run All HTTP Requests in File"
-// in the language the app shows under cx.
-func RunAllHTTPRequests(cx *core.Scope) string { return textFor(cx, textRunAllHTTPRequests) }
-
-// RunAllHTTPRequests is the package's RunAllHTTPRequests in the language of msgs.
-func (msgs Messages) RunAllHTTPRequests() string { return msgs.text(textRunAllHTTPRequests) }
-
-// NewHTTPRequest says "New HTTP Request"
-// in the language the app shows under cx.
-func NewHTTPRequest(cx *core.Scope) string { return textFor(cx, textNewHTTPRequest) }
-
-// NewHTTPRequest is the package's NewHTTPRequest in the language of msgs.
-func (msgs Messages) NewHTTPRequest() string { return msgs.text(textNewHTTPRequest) }
-
-// CopyAsCurl says "Convert to cURL and Copy"
-// in the language the app shows under cx.
-func CopyAsCurl(cx *core.Scope) string { return textFor(cx, textCopyAsCurl) }
-
-// CopyAsCurl is the package's CopyAsCurl in the language of msgs.
-func (msgs Messages) CopyAsCurl() string { return msgs.text(textCopyAsCurl) }
-
-// HttpPublicEnvironment says "Add Environment to Public File"
-// in the language the app shows under cx.
-func HttpPublicEnvironment(cx *core.Scope) string { return textFor(cx, textHttpPublicEnvironment) }
-
-// HttpPublicEnvironment is the package's HttpPublicEnvironment in the language of msgs.
-func (msgs Messages) HttpPublicEnvironment() string { return msgs.text(textHttpPublicEnvironment) }
-
-// HttpPrivateEnvironment says "Add Environment to Private File"
-// in the language the app shows under cx.
-func HttpPrivateEnvironment(cx *core.Scope) string { return textFor(cx, textHttpPrivateEnvironment) }
-
-// HttpPrivateEnvironment is the package's HttpPrivateEnvironment in the language of msgs.
-func (msgs Messages) HttpPrivateEnvironment() string { return msgs.text(textHttpPrivateEnvironment) }
-
 // StopHTTPRequest says "Stop Request"
 // in the language the app shows under cx.
 func StopHTTPRequest(cx *core.Scope) string { return textFor(cx, textStopHTTPRequest) }
@@ -51682,296 +51106,12 @@ func NoHTTPRequestRunning(cx *core.Scope) string { return textFor(cx, textNoHTTP
 // NoHTTPRequestRunning is the package's NoHTTPRequestRunning in the language of msgs.
 func (msgs Messages) NoHTTPRequestRunning() string { return msgs.text(textNoHTTPRequestRunning) }
 
-// HttpFailed says "HTTP Client · {reason}"
-// in the language the app shows under cx.
-func HttpFailed(cx *core.Scope, reason string) string { return For(cx).HttpFailed(reason) }
-
-// HttpFailed is the package's HttpFailed in the language of msgs.
-func (msgs Messages) HttpFailed(reason string) string {
-	if i18n.IsPseudo(msgs.lang) {
-		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.HttpFailed(reason))
-	}
-	s := supplied.Load()
-	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
-		if lang != "" {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(lang, msgs.hc, "httpFailed", reason); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[lang].HttpFailed; f != nil {
-					return f(reason)
-				}
-			}
-		} else {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(Source, msgs.hc, "httpFailed", reason); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[Source].HttpFailed; f != nil {
-					return f(reason)
-				}
-			}
-		}
-		switch lang {
-		case "", "en":
-			return "HTTP Client · " + msgs.arg(reason)
-		case "zh-Hans":
-			return "HTTP 客户端 · " + reason
-		}
-	}
-}
-
-// HttpExampleRequest says "Example request"
-// in the language the app shows under cx.
-func HttpExampleRequest(cx *core.Scope) string { return textFor(cx, textHttpExampleRequest) }
-
-// HttpExampleRequest is the package's HttpExampleRequest in the language of msgs.
-func (msgs Messages) HttpExampleRequest() string { return msgs.text(textHttpExampleRequest) }
-
-// HttpTemplateEnvironmentFiles says "Variables come from http-client.env.json / http-client.private.env.json"
-// in the language the app shows under cx.
-func HttpTemplateEnvironmentFiles(cx *core.Scope) string {
-	return textFor(cx, textHttpTemplateEnvironmentFiles)
-}
-
-// HttpTemplateEnvironmentFiles is the package's HttpTemplateEnvironmentFiles in the language of msgs.
-func (msgs Messages) HttpTemplateEnvironmentFiles() string {
-	return msgs.text(textHttpTemplateEnvironmentFiles)
-}
-
-// HttpTemplateVariableUsage says "next to this file or in the project root. Example: {example}"
-// in the language the app shows under cx.
-func HttpTemplateVariableUsage(cx *core.Scope, example string) string {
-	return For(cx).HttpTemplateVariableUsage(example)
-}
-
-// HttpTemplateVariableUsage is the package's HttpTemplateVariableUsage in the language of msgs.
-func (msgs Messages) HttpTemplateVariableUsage(example string) string {
-	if i18n.IsPseudo(msgs.lang) {
-		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.HttpTemplateVariableUsage(example))
-	}
-	s := supplied.Load()
-	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
-		if lang != "" {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(lang, msgs.hc, "httpTemplateVariableUsage", example); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[lang].HttpTemplateVariableUsage; f != nil {
-					return f(example)
-				}
-			}
-		} else {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(Source, msgs.hc, "httpTemplateVariableUsage", example); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[Source].HttpTemplateVariableUsage; f != nil {
-					return f(example)
-				}
-			}
-		}
-		switch lang {
-		case "", "en":
-			return "next to this file or in the project root. Example: " + msgs.arg(example)
-		case "zh-Hans":
-			return "这两个文件可放在当前文件旁或项目根目录，例如 " + example
-		}
-	}
-}
-
-// HttpSending says "Sending request…"
-// in the language the app shows under cx.
-func HttpSending(cx *core.Scope) string { return textFor(cx, textHttpSending) }
-
-// HttpSending is the package's HttpSending in the language of msgs.
-func (msgs Messages) HttpSending() string { return msgs.text(textHttpSending) }
-
 // HttpStopped says "Request stopped"
 // in the language the app shows under cx.
 func HttpStopped(cx *core.Scope) string { return textFor(cx, textHttpStopped) }
 
 // HttpStopped is the package's HttpStopped in the language of msgs.
 func (msgs Messages) HttpStopped() string { return msgs.text(textHttpStopped) }
-
-// NoHTTPRequestAtCaret says "No HTTP request at the caret."
-// in the language the app shows under cx.
-func NoHTTPRequestAtCaret(cx *core.Scope) string { return textFor(cx, textNoHTTPRequestAtCaret) }
-
-// NoHTTPRequestAtCaret is the package's NoHTTPRequestAtCaret in the language of msgs.
-func (msgs Messages) NoHTTPRequestAtCaret() string { return msgs.text(textNoHTTPRequestAtCaret) }
-
-// HttpRunWith says "Run with"
-// in the language the app shows under cx.
-func HttpRunWith(cx *core.Scope) string { return textFor(cx, textHttpRunWith) }
-
-// HttpRunWith is the package's HttpRunWith in the language of msgs.
-func (msgs Messages) HttpRunWith() string { return msgs.text(textHttpRunWith) }
-
-// HttpEnvironment says "Environment"
-// in the language the app shows under cx.
-func HttpEnvironment(cx *core.Scope) string { return textFor(cx, textHttpEnvironment) }
-
-// HttpEnvironment is the package's HttpEnvironment in the language of msgs.
-func (msgs Messages) HttpEnvironment() string { return msgs.text(textHttpEnvironment) }
-
-// HttpNoEnvironment says "No Environment"
-// in the language the app shows under cx.
-func HttpNoEnvironment(cx *core.Scope) string { return textFor(cx, textHttpNoEnvironment) }
-
-// HttpNoEnvironment is the package's HttpNoEnvironment in the language of msgs.
-func (msgs Messages) HttpNoEnvironment() string { return msgs.text(textHttpNoEnvironment) }
-
-// HttpReloadEnvironments says "Reload Environments"
-// in the language the app shows under cx.
-func HttpReloadEnvironments(cx *core.Scope) string { return textFor(cx, textHttpReloadEnvironments) }
-
-// HttpReloadEnvironments is the package's HttpReloadEnvironments in the language of msgs.
-func (msgs Messages) HttpReloadEnvironments() string { return msgs.text(textHttpReloadEnvironments) }
-
-// HttpAddEnvironment says "Add Environment File"
-// in the language the app shows under cx.
-func HttpAddEnvironment(cx *core.Scope) string { return textFor(cx, textHttpAddEnvironment) }
-
-// HttpAddEnvironment is the package's HttpAddEnvironment in the language of msgs.
-func (msgs Messages) HttpAddEnvironment() string { return msgs.text(textHttpAddEnvironment) }
-
-// ResizeHTTPResponse says "Resize request history"
-// in the language the app shows under cx.
-func ResizeHTTPResponse(cx *core.Scope) string { return textFor(cx, textResizeHTTPResponse) }
-
-// ResizeHTTPResponse is the package's ResizeHTTPResponse in the language of msgs.
-func (msgs Messages) ResizeHTTPResponse() string { return msgs.text(textResizeHTTPResponse) }
-
-// HttpResponseHistory says "Response History"
-// in the language the app shows under cx.
-func HttpResponseHistory(cx *core.Scope) string { return textFor(cx, textHttpResponseHistory) }
-
-// HttpResponseHistory is the package's HttpResponseHistory in the language of msgs.
-func (msgs Messages) HttpResponseHistory() string { return msgs.text(textHttpResponseHistory) }
-
-// NoHTTPResponses says "No responses"
-// in the language the app shows under cx.
-func NoHTTPResponses(cx *core.Scope) string { return textFor(cx, textNoHTTPResponses) }
-
-// NoHTTPResponses is the package's NoHTTPResponses in the language of msgs.
-func (msgs Messages) NoHTTPResponses() string { return msgs.text(textNoHTTPResponses) }
-
-// LoadingHTTPResponse says "Loading response…"
-// in the language the app shows under cx.
-func LoadingHTTPResponse(cx *core.Scope) string { return textFor(cx, textLoadingHTTPResponse) }
-
-// LoadingHTTPResponse is the package's LoadingHTTPResponse in the language of msgs.
-func (msgs Messages) LoadingHTTPResponse() string { return msgs.text(textLoadingHTTPResponse) }
-
-// ReloadHTTPHistory says "Reload History"
-// in the language the app shows under cx.
-func ReloadHTTPHistory(cx *core.Scope) string { return textFor(cx, textReloadHTTPHistory) }
-
-// ReloadHTTPHistory is the package's ReloadHTTPHistory in the language of msgs.
-func (msgs Messages) ReloadHTTPHistory() string { return msgs.text(textReloadHTTPHistory) }
-
-// HttpHistoryFailed says "HTTP response history · {reason}"
-// in the language the app shows under cx.
-func HttpHistoryFailed(cx *core.Scope, reason string) string {
-	return For(cx).HttpHistoryFailed(reason)
-}
-
-// HttpHistoryFailed is the package's HttpHistoryFailed in the language of msgs.
-func (msgs Messages) HttpHistoryFailed(reason string) string {
-	if i18n.IsPseudo(msgs.lang) {
-		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.HttpHistoryFailed(reason))
-	}
-	s := supplied.Load()
-	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
-		if lang != "" {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(lang, msgs.hc, "httpHistoryFailed", reason); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[lang].HttpHistoryFailed; f != nil {
-					return f(reason)
-				}
-			}
-		} else {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(Source, msgs.hc, "httpHistoryFailed", reason); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[Source].HttpHistoryFailed; f != nil {
-					return f(reason)
-				}
-			}
-		}
-		switch lang {
-		case "", "en":
-			return "HTTP response history · " + msgs.arg(reason)
-		case "zh-Hans":
-			return "HTTP 响应历史 · " + reason
-		}
-	}
-}
-
-// HttpHistoryErrorStatus says "ERR"
-// in the language the app shows under cx.
-func HttpHistoryErrorStatus(cx *core.Scope) string { return textFor(cx, textHttpHistoryErrorStatus) }
-
-// HttpHistoryErrorStatus is the package's HttpHistoryErrorStatus in the language of msgs.
-func (msgs Messages) HttpHistoryErrorStatus() string { return msgs.text(textHttpHistoryErrorStatus) }
-
-// HttpResponse says "Response"
-// in the language the app shows under cx.
-func HttpResponse(cx *core.Scope) string { return textFor(cx, textHttpResponse) }
-
-// HttpResponse is the package's HttpResponse in the language of msgs.
-func (msgs Messages) HttpResponse() string { return msgs.text(textHttpResponse) }
-
-// HttpHeaders says "Headers"
-// in the language the app shows under cx.
-func HttpHeaders(cx *core.Scope) string { return textFor(cx, textHttpHeaders) }
-
-// HttpHeaders is the package's HttpHeaders in the language of msgs.
-func (msgs Messages) HttpHeaders() string { return msgs.text(textHttpHeaders) }
-
-// HttpRequest says "Request"
-// in the language the app shows under cx.
-func HttpRequest(cx *core.Scope) string { return textFor(cx, textHttpRequest) }
-
-// HttpRequest is the package's HttpRequest in the language of msgs.
-func (msgs Messages) HttpRequest() string { return msgs.text(textHttpRequest) }
-
-// HttpRaw says "Raw"
-// in the language the app shows under cx.
-func HttpRaw(cx *core.Scope) string { return textFor(cx, textHttpRaw) }
-
-// HttpRaw is the package's HttpRaw in the language of msgs.
-func (msgs Messages) HttpRaw() string { return msgs.text(textHttpRaw) }
-
-// HttpBodyTruncated says "The response preview is truncated."
-// in the language the app shows under cx.
-func HttpBodyTruncated(cx *core.Scope) string { return textFor(cx, textHttpBodyTruncated) }
-
-// HttpBodyTruncated is the package's HttpBodyTruncated in the language of msgs.
-func (msgs Messages) HttpBodyTruncated() string { return msgs.text(textHttpBodyTruncated) }
-
-// HttpResponseBody says "Response Body"
-// in the language the app shows under cx.
-func HttpResponseBody(cx *core.Scope) string { return textFor(cx, textHttpResponseBody) }
-
-// HttpResponseBody is the package's HttpResponseBody in the language of msgs.
-func (msgs Messages) HttpResponseBody() string { return msgs.text(textHttpResponseBody) }
 
 // HttpResponseBytes says "{size} bytes"
 // in the language the app shows under cx.
@@ -52105,63 +51245,6 @@ func (msgs Messages) HttpResponseMegabytes(size string) string {
 		}
 	}
 }
-
-// HttpHeaderTime says "Headers after {duration}"
-// in the language the app shows under cx.
-func HttpHeaderTime(cx *core.Scope, duration string) string { return For(cx).HttpHeaderTime(duration) }
-
-// HttpHeaderTime is the package's HttpHeaderTime in the language of msgs.
-func (msgs Messages) HttpHeaderTime(duration string) string {
-	if i18n.IsPseudo(msgs.lang) {
-		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.HttpHeaderTime(duration))
-	}
-	s := supplied.Load()
-	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
-		if lang != "" {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(lang, msgs.hc, "httpHeaderTime", duration); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[lang].HttpHeaderTime; f != nil {
-					return f(duration)
-				}
-			}
-		} else {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(Source, msgs.hc, "httpHeaderTime", duration); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[Source].HttpHeaderTime; f != nil {
-					return f(duration)
-				}
-			}
-		}
-		switch lang {
-		case "", "en":
-			return "Headers after " + msgs.arg(duration)
-		case "zh-Hans":
-			return duration + " 后收到响应头"
-		}
-	}
-}
-
-// HttpBinaryResponse says "Binary response"
-// in the language the app shows under cx.
-func HttpBinaryResponse(cx *core.Scope) string { return textFor(cx, textHttpBinaryResponse) }
-
-// HttpBinaryResponse is the package's HttpBinaryResponse in the language of msgs.
-func (msgs Messages) HttpBinaryResponse() string { return msgs.text(textHttpBinaryResponse) }
-
-// FindInHTTPResponse says "Find in Response"
-// in the language the app shows under cx.
-func FindInHTTPResponse(cx *core.Scope) string { return textFor(cx, textFindInHTTPResponse) }
-
-// FindInHTTPResponse is the package's FindInHTTPResponse in the language of msgs.
-func (msgs Messages) FindInHTTPResponse() string { return msgs.text(textFindInHTTPResponse) }
 
 // OpenRequestSource says "Open Request Source"
 // in the language the app shows under cx.
@@ -62226,7 +61309,7 @@ func RequiresGraphQLFile(cx *core.Scope) string { return textFor(cx, textRequire
 // RequiresGraphQLFile is the package's RequiresGraphQLFile in the language of msgs.
 func (msgs Messages) RequiresGraphQLFile() string { return msgs.text(textRequiresGraphQLFile) }
 
-// RequiresDeclarationFile says "Open a Go, GraphQL or HTTP request file first."
+// RequiresDeclarationFile says "Open a Go or GraphQL file first."
 // in the language the app shows under cx.
 func RequiresDeclarationFile(cx *core.Scope) string { return textFor(cx, textRequiresDeclarationFile) }
 
@@ -82132,681 +81215,6 @@ func None(cx *core.Scope) string { return textFor(cx, textNone) }
 
 // None is the package's None in the language of msgs.
 func (msgs Messages) None() string { return msgs.text(textNone) }
-
-// Endpoints says "Endpoints"
-// in the language the app shows under cx.
-func Endpoints(cx *core.Scope) string { return textFor(cx, textEndpoints) }
-
-// Endpoints is the package's Endpoints in the language of msgs.
-func (msgs Messages) Endpoints() string { return msgs.text(textEndpoints) }
-
-// EndpointsScanning says "Scanning…"
-// in the language the app shows under cx.
-func EndpointsScanning(cx *core.Scope) string { return textFor(cx, textEndpointsScanning) }
-
-// EndpointsScanning is the package's EndpointsScanning in the language of msgs.
-func (msgs Messages) EndpointsScanning() string { return msgs.text(textEndpointsScanning) }
-
-// EndpointsFilterPlaceholder says "Filter endpoints…"
-// in the language the app shows under cx.
-func EndpointsFilterPlaceholder(cx *core.Scope) string {
-	return textFor(cx, textEndpointsFilterPlaceholder)
-}
-
-// EndpointsFilterPlaceholder is the package's EndpointsFilterPlaceholder in the language of msgs.
-func (msgs Messages) EndpointsFilterPlaceholder() string {
-	return msgs.text(textEndpointsFilterPlaceholder)
-}
-
-// EndpointsMethodFilter says "HTTP Method"
-// in the language the app shows under cx.
-func EndpointsMethodFilter(cx *core.Scope) string { return textFor(cx, textEndpointsMethodFilter) }
-
-// EndpointsMethodFilter is the package's EndpointsMethodFilter in the language of msgs.
-func (msgs Messages) EndpointsMethodFilter() string { return msgs.text(textEndpointsMethodFilter) }
-
-// EndpointsFrameworkFilter says "Framework"
-// in the language the app shows under cx.
-func EndpointsFrameworkFilter(cx *core.Scope) string {
-	return textFor(cx, textEndpointsFrameworkFilter)
-}
-
-// EndpointsFrameworkFilter is the package's EndpointsFrameworkFilter in the language of msgs.
-func (msgs Messages) EndpointsFrameworkFilter() string {
-	return msgs.text(textEndpointsFrameworkFilter)
-}
-
-// EndpointsAllMethods says "All methods"
-// in the language the app shows under cx.
-func EndpointsAllMethods(cx *core.Scope) string { return textFor(cx, textEndpointsAllMethods) }
-
-// EndpointsAllMethods is the package's EndpointsAllMethods in the language of msgs.
-func (msgs Messages) EndpointsAllMethods() string { return msgs.text(textEndpointsAllMethods) }
-
-// EndpointsAllFrameworks says "All frameworks"
-// in the language the app shows under cx.
-func EndpointsAllFrameworks(cx *core.Scope) string { return textFor(cx, textEndpointsAllFrameworks) }
-
-// EndpointsAllFrameworks is the package's EndpointsAllFrameworks in the language of msgs.
-func (msgs Messages) EndpointsAllFrameworks() string { return msgs.text(textEndpointsAllFrameworks) }
-
-// EndpointsRefresh says "Refresh Endpoints"
-// in the language the app shows under cx.
-func EndpointsRefresh(cx *core.Scope) string { return textFor(cx, textEndpointsRefresh) }
-
-// EndpointsRefresh is the package's EndpointsRefresh in the language of msgs.
-func (msgs Messages) EndpointsRefresh() string { return msgs.text(textEndpointsRefresh) }
-
-// EndpointsOpenInHTTPClient says "Open in HTTP Client"
-// in the language the app shows under cx.
-func EndpointsOpenInHTTPClient(cx *core.Scope) string {
-	return textFor(cx, textEndpointsOpenInHTTPClient)
-}
-
-// EndpointsOpenInHTTPClient is the package's EndpointsOpenInHTTPClient in the language of msgs.
-func (msgs Messages) EndpointsOpenInHTTPClient() string {
-	return msgs.text(textEndpointsOpenInHTTPClient)
-}
-
-// EndpointsEmpty says "No endpoints found in this project."
-// in the language the app shows under cx.
-func EndpointsEmpty(cx *core.Scope) string { return textFor(cx, textEndpointsEmpty) }
-
-// EndpointsEmpty is the package's EndpointsEmpty in the language of msgs.
-func (msgs Messages) EndpointsEmpty() string { return msgs.text(textEndpointsEmpty) }
-
-// EndpointsModuleFilter says "Module"
-// in the language the app shows under cx.
-func EndpointsModuleFilter(cx *core.Scope) string { return textFor(cx, textEndpointsModuleFilter) }
-
-// EndpointsModuleFilter is the package's EndpointsModuleFilter in the language of msgs.
-func (msgs Messages) EndpointsModuleFilter() string { return msgs.text(textEndpointsModuleFilter) }
-
-// EndpointsAllModules says "All modules"
-// in the language the app shows under cx.
-func EndpointsAllModules(cx *core.Scope) string { return textFor(cx, textEndpointsAllModules) }
-
-// EndpointsAllModules is the package's EndpointsAllModules in the language of msgs.
-func (msgs Messages) EndpointsAllModules() string { return msgs.text(textEndpointsAllModules) }
-
-// EndpointsTypeFilter says "Type"
-// in the language the app shows under cx.
-func EndpointsTypeFilter(cx *core.Scope) string { return textFor(cx, textEndpointsTypeFilter) }
-
-// EndpointsTypeFilter is the package's EndpointsTypeFilter in the language of msgs.
-func (msgs Messages) EndpointsTypeFilter() string { return msgs.text(textEndpointsTypeFilter) }
-
-// EndpointsAllTypes says "All types"
-// in the language the app shows under cx.
-func EndpointsAllTypes(cx *core.Scope) string { return textFor(cx, textEndpointsAllTypes) }
-
-// EndpointsAllTypes is the package's EndpointsAllTypes in the language of msgs.
-func (msgs Messages) EndpointsAllTypes() string { return msgs.text(textEndpointsAllTypes) }
-
-// EndpointsDirectionFilter says "Scope"
-// in the language the app shows under cx.
-func EndpointsDirectionFilter(cx *core.Scope) string {
-	return textFor(cx, textEndpointsDirectionFilter)
-}
-
-// EndpointsDirectionFilter is the package's EndpointsDirectionFilter in the language of msgs.
-func (msgs Messages) EndpointsDirectionFilter() string {
-	return msgs.text(textEndpointsDirectionFilter)
-}
-
-// EndpointsDirectionAll says "All scopes"
-// in the language the app shows under cx.
-func EndpointsDirectionAll(cx *core.Scope) string { return textFor(cx, textEndpointsDirectionAll) }
-
-// EndpointsDirectionAll is the package's EndpointsDirectionAll in the language of msgs.
-func (msgs Messages) EndpointsDirectionAll() string { return msgs.text(textEndpointsDirectionAll) }
-
-// EndpointsDirectionServer says "Server"
-// in the language the app shows under cx.
-func EndpointsDirectionServer(cx *core.Scope) string {
-	return textFor(cx, textEndpointsDirectionServer)
-}
-
-// EndpointsDirectionServer is the package's EndpointsDirectionServer in the language of msgs.
-func (msgs Messages) EndpointsDirectionServer() string {
-	return msgs.text(textEndpointsDirectionServer)
-}
-
-// EndpointsDirectionClient says "Client"
-// in the language the app shows under cx.
-func EndpointsDirectionClient(cx *core.Scope) string {
-	return textFor(cx, textEndpointsDirectionClient)
-}
-
-// EndpointsDirectionClient is the package's EndpointsDirectionClient in the language of msgs.
-func (msgs Messages) EndpointsDirectionClient() string {
-	return msgs.text(textEndpointsDirectionClient)
-}
-
-// EndpointsDirectionSpec says "Specification"
-// in the language the app shows under cx.
-func EndpointsDirectionSpec(cx *core.Scope) string { return textFor(cx, textEndpointsDirectionSpec) }
-
-// EndpointsDirectionSpec is the package's EndpointsDirectionSpec in the language of msgs.
-func (msgs Messages) EndpointsDirectionSpec() string { return msgs.text(textEndpointsDirectionSpec) }
-
-// EndpointsGroupBy says "Group By"
-// in the language the app shows under cx.
-func EndpointsGroupBy(cx *core.Scope) string { return textFor(cx, textEndpointsGroupBy) }
-
-// EndpointsGroupBy is the package's EndpointsGroupBy in the language of msgs.
-func (msgs Messages) EndpointsGroupBy() string { return msgs.text(textEndpointsGroupBy) }
-
-// EndpointsGroupNone says "None"
-// in the language the app shows under cx.
-func EndpointsGroupNone(cx *core.Scope) string { return textFor(cx, textEndpointsGroupNone) }
-
-// EndpointsGroupNone is the package's EndpointsGroupNone in the language of msgs.
-func (msgs Messages) EndpointsGroupNone() string { return msgs.text(textEndpointsGroupNone) }
-
-// EndpointsGroupModule says "Module"
-// in the language the app shows under cx.
-func EndpointsGroupModule(cx *core.Scope) string { return textFor(cx, textEndpointsGroupModule) }
-
-// EndpointsGroupModule is the package's EndpointsGroupModule in the language of msgs.
-func (msgs Messages) EndpointsGroupModule() string { return msgs.text(textEndpointsGroupModule) }
-
-// EndpointsGroupFramework says "Framework"
-// in the language the app shows under cx.
-func EndpointsGroupFramework(cx *core.Scope) string { return textFor(cx, textEndpointsGroupFramework) }
-
-// EndpointsGroupFramework is the package's EndpointsGroupFramework in the language of msgs.
-func (msgs Messages) EndpointsGroupFramework() string { return msgs.text(textEndpointsGroupFramework) }
-
-// EndpointsGroupType says "Type"
-// in the language the app shows under cx.
-func EndpointsGroupType(cx *core.Scope) string { return textFor(cx, textEndpointsGroupType) }
-
-// EndpointsGroupType is the package's EndpointsGroupType in the language of msgs.
-func (msgs Messages) EndpointsGroupType() string { return msgs.text(textEndpointsGroupType) }
-
-// EndpointsGroupFile says "File"
-// in the language the app shows under cx.
-func EndpointsGroupFile(cx *core.Scope) string { return textFor(cx, textEndpointsGroupFile) }
-
-// EndpointsGroupFile is the package's EndpointsGroupFile in the language of msgs.
-func (msgs Messages) EndpointsGroupFile() string { return msgs.text(textEndpointsGroupFile) }
-
-// EndpointsGroupPrefix says "Path Prefix"
-// in the language the app shows under cx.
-func EndpointsGroupPrefix(cx *core.Scope) string { return textFor(cx, textEndpointsGroupPrefix) }
-
-// EndpointsGroupPrefix is the package's EndpointsGroupPrefix in the language of msgs.
-func (msgs Messages) EndpointsGroupPrefix() string { return msgs.text(textEndpointsGroupPrefix) }
-
-// EndpointsExpandAll says "Expand All"
-// in the language the app shows under cx.
-func EndpointsExpandAll(cx *core.Scope) string { return textFor(cx, textEndpointsExpandAll) }
-
-// EndpointsExpandAll is the package's EndpointsExpandAll in the language of msgs.
-func (msgs Messages) EndpointsExpandAll() string { return msgs.text(textEndpointsExpandAll) }
-
-// EndpointsCollapseAll says "Collapse All"
-// in the language the app shows under cx.
-func EndpointsCollapseAll(cx *core.Scope) string { return textFor(cx, textEndpointsCollapseAll) }
-
-// EndpointsCollapseAll is the package's EndpointsCollapseAll in the language of msgs.
-func (msgs Messages) EndpointsCollapseAll() string { return msgs.text(textEndpointsCollapseAll) }
-
-// EndpointsExportOpenAPI says "Export OpenAPI"
-// in the language the app shows under cx.
-func EndpointsExportOpenAPI(cx *core.Scope) string { return textFor(cx, textEndpointsExportOpenAPI) }
-
-// EndpointsExportOpenAPI is the package's EndpointsExportOpenAPI in the language of msgs.
-func (msgs Messages) EndpointsExportOpenAPI() string { return msgs.text(textEndpointsExportOpenAPI) }
-
-// EndpointsExportOpenAPIYAML says "Open Full OpenAPI Spec (YAML)"
-// in the language the app shows under cx.
-func EndpointsExportOpenAPIYAML(cx *core.Scope) string {
-	return textFor(cx, textEndpointsExportOpenAPIYAML)
-}
-
-// EndpointsExportOpenAPIYAML is the package's EndpointsExportOpenAPIYAML in the language of msgs.
-func (msgs Messages) EndpointsExportOpenAPIYAML() string {
-	return msgs.text(textEndpointsExportOpenAPIYAML)
-}
-
-// EndpointsExportOpenAPIJSON says "Open Full OpenAPI Spec (JSON)"
-// in the language the app shows under cx.
-func EndpointsExportOpenAPIJSON(cx *core.Scope) string {
-	return textFor(cx, textEndpointsExportOpenAPIJSON)
-}
-
-// EndpointsExportOpenAPIJSON is the package's EndpointsExportOpenAPIJSON in the language of msgs.
-func (msgs Messages) EndpointsExportOpenAPIJSON() string {
-	return msgs.text(textEndpointsExportOpenAPIJSON)
-}
-
-// EndpointsCopyFullOpenAPIYAML says "Copy Full OpenAPI Spec (YAML)"
-// in the language the app shows under cx.
-func EndpointsCopyFullOpenAPIYAML(cx *core.Scope) string {
-	return textFor(cx, textEndpointsCopyFullOpenAPIYAML)
-}
-
-// EndpointsCopyFullOpenAPIYAML is the package's EndpointsCopyFullOpenAPIYAML in the language of msgs.
-func (msgs Messages) EndpointsCopyFullOpenAPIYAML() string {
-	return msgs.text(textEndpointsCopyFullOpenAPIYAML)
-}
-
-// EndpointsCopyFullOpenAPIJSON says "Copy Full OpenAPI Spec (JSON)"
-// in the language the app shows under cx.
-func EndpointsCopyFullOpenAPIJSON(cx *core.Scope) string {
-	return textFor(cx, textEndpointsCopyFullOpenAPIJSON)
-}
-
-// EndpointsCopyFullOpenAPIJSON is the package's EndpointsCopyFullOpenAPIJSON in the language of msgs.
-func (msgs Messages) EndpointsCopyFullOpenAPIJSON() string {
-	return msgs.text(textEndpointsCopyFullOpenAPIJSON)
-}
-
-// EndpointsSaveOpenAPIYAML says "Save openapi.yaml to Project"
-// in the language the app shows under cx.
-func EndpointsSaveOpenAPIYAML(cx *core.Scope) string {
-	return textFor(cx, textEndpointsSaveOpenAPIYAML)
-}
-
-// EndpointsSaveOpenAPIYAML is the package's EndpointsSaveOpenAPIYAML in the language of msgs.
-func (msgs Messages) EndpointsSaveOpenAPIYAML() string {
-	return msgs.text(textEndpointsSaveOpenAPIYAML)
-}
-
-// EndpointsSaveOpenAPIJSON says "Save openapi.json to Project"
-// in the language the app shows under cx.
-func EndpointsSaveOpenAPIJSON(cx *core.Scope) string {
-	return textFor(cx, textEndpointsSaveOpenAPIJSON)
-}
-
-// EndpointsSaveOpenAPIJSON is the package's EndpointsSaveOpenAPIJSON in the language of msgs.
-func (msgs Messages) EndpointsSaveOpenAPIJSON() string {
-	return msgs.text(textEndpointsSaveOpenAPIJSON)
-}
-
-// EndpointsViewOptions says "View Options"
-// in the language the app shows under cx.
-func EndpointsViewOptions(cx *core.Scope) string { return textFor(cx, textEndpointsViewOptions) }
-
-// EndpointsViewOptions is the package's EndpointsViewOptions in the language of msgs.
-func (msgs Messages) EndpointsViewOptions() string { return msgs.text(textEndpointsViewOptions) }
-
-// EndpointsShowDetails says "Show Details"
-// in the language the app shows under cx.
-func EndpointsShowDetails(cx *core.Scope) string { return textFor(cx, textEndpointsShowDetails) }
-
-// EndpointsShowDetails is the package's EndpointsShowDetails in the language of msgs.
-func (msgs Messages) EndpointsShowDetails() string { return msgs.text(textEndpointsShowDetails) }
-
-// EndpointsSplitSideBySide says "Split Side by Side"
-// in the language the app shows under cx.
-func EndpointsSplitSideBySide(cx *core.Scope) string {
-	return textFor(cx, textEndpointsSplitSideBySide)
-}
-
-// EndpointsSplitSideBySide is the package's EndpointsSplitSideBySide in the language of msgs.
-func (msgs Messages) EndpointsSplitSideBySide() string {
-	return msgs.text(textEndpointsSplitSideBySide)
-}
-
-// EndpointsSplitTopBottom says "Split Top and Bottom"
-// in the language the app shows under cx.
-func EndpointsSplitTopBottom(cx *core.Scope) string { return textFor(cx, textEndpointsSplitTopBottom) }
-
-// EndpointsSplitTopBottom is the package's EndpointsSplitTopBottom in the language of msgs.
-func (msgs Messages) EndpointsSplitTopBottom() string { return msgs.text(textEndpointsSplitTopBottom) }
-
-// EndpointsAutoscrollToSource says "Navigate with Single Click"
-// in the language the app shows under cx.
-func EndpointsAutoscrollToSource(cx *core.Scope) string {
-	return textFor(cx, textEndpointsAutoscrollToSource)
-}
-
-// EndpointsAutoscrollToSource is the package's EndpointsAutoscrollToSource in the language of msgs.
-func (msgs Messages) EndpointsAutoscrollToSource() string {
-	return msgs.text(textEndpointsAutoscrollToSource)
-}
-
-// EndpointsJumpToSource says "Jump to Source"
-// in the language the app shows under cx.
-func EndpointsJumpToSource(cx *core.Scope) string { return textFor(cx, textEndpointsJumpToSource) }
-
-// EndpointsJumpToSource is the package's EndpointsJumpToSource in the language of msgs.
-func (msgs Messages) EndpointsJumpToSource() string { return msgs.text(textEndpointsJumpToSource) }
-
-// EndpointsGenerateHTTPRequest says "Generate Request in HTTP Client"
-// in the language the app shows under cx.
-func EndpointsGenerateHTTPRequest(cx *core.Scope) string {
-	return textFor(cx, textEndpointsGenerateHTTPRequest)
-}
-
-// EndpointsGenerateHTTPRequest is the package's EndpointsGenerateHTTPRequest in the language of msgs.
-func (msgs Messages) EndpointsGenerateHTTPRequest() string {
-	return msgs.text(textEndpointsGenerateHTTPRequest)
-}
-
-// EndpointsRunRequest says "Run Request"
-// in the language the app shows under cx.
-func EndpointsRunRequest(cx *core.Scope) string { return textFor(cx, textEndpointsRunRequest) }
-
-// EndpointsRunRequest is the package's EndpointsRunRequest in the language of msgs.
-func (msgs Messages) EndpointsRunRequest() string { return msgs.text(textEndpointsRunRequest) }
-
-// EndpointsCopyURL says "Copy URL"
-// in the language the app shows under cx.
-func EndpointsCopyURL(cx *core.Scope) string { return textFor(cx, textEndpointsCopyURL) }
-
-// EndpointsCopyURL is the package's EndpointsCopyURL in the language of msgs.
-func (msgs Messages) EndpointsCopyURL() string { return msgs.text(textEndpointsCopyURL) }
-
-// EndpointsCopyPath says "Copy Path"
-// in the language the app shows under cx.
-func EndpointsCopyPath(cx *core.Scope) string { return textFor(cx, textEndpointsCopyPath) }
-
-// EndpointsCopyPath is the package's EndpointsCopyPath in the language of msgs.
-func (msgs Messages) EndpointsCopyPath() string { return msgs.text(textEndpointsCopyPath) }
-
-// EndpointsCopyCurl says "Copy as cURL"
-// in the language the app shows under cx.
-func EndpointsCopyCurl(cx *core.Scope) string { return textFor(cx, textEndpointsCopyCurl) }
-
-// EndpointsCopyCurl is the package's EndpointsCopyCurl in the language of msgs.
-func (msgs Messages) EndpointsCopyCurl() string { return msgs.text(textEndpointsCopyCurl) }
-
-// EndpointsOpenInBrowser says "Open in Browser"
-// in the language the app shows under cx.
-func EndpointsOpenInBrowser(cx *core.Scope) string { return textFor(cx, textEndpointsOpenInBrowser) }
-
-// EndpointsOpenInBrowser is the package's EndpointsOpenInBrowser in the language of msgs.
-func (msgs Messages) EndpointsOpenInBrowser() string { return msgs.text(textEndpointsOpenInBrowser) }
-
-// EndpointsShowOpenAPI says "Show OpenAPI Specification"
-// in the language the app shows under cx.
-func EndpointsShowOpenAPI(cx *core.Scope) string { return textFor(cx, textEndpointsShowOpenAPI) }
-
-// EndpointsShowOpenAPI is the package's EndpointsShowOpenAPI in the language of msgs.
-func (msgs Messages) EndpointsShowOpenAPI() string { return msgs.text(textEndpointsShowOpenAPI) }
-
-// EndpointsTabDocumentation says "Documentation"
-// in the language the app shows under cx.
-func EndpointsTabDocumentation(cx *core.Scope) string {
-	return textFor(cx, textEndpointsTabDocumentation)
-}
-
-// EndpointsTabDocumentation is the package's EndpointsTabDocumentation in the language of msgs.
-func (msgs Messages) EndpointsTabDocumentation() string {
-	return msgs.text(textEndpointsTabDocumentation)
-}
-
-// EndpointsTabHTTPClient says "HTTP Client"
-// in the language the app shows under cx.
-func EndpointsTabHTTPClient(cx *core.Scope) string { return textFor(cx, textEndpointsTabHTTPClient) }
-
-// EndpointsTabHTTPClient is the package's EndpointsTabHTTPClient in the language of msgs.
-func (msgs Messages) EndpointsTabHTTPClient() string { return msgs.text(textEndpointsTabHTTPClient) }
-
-// EndpointsTabOpenAPI says "OpenAPI"
-// in the language the app shows under cx.
-func EndpointsTabOpenAPI(cx *core.Scope) string { return textFor(cx, textEndpointsTabOpenAPI) }
-
-// EndpointsTabOpenAPI is the package's EndpointsTabOpenAPI in the language of msgs.
-func (msgs Messages) EndpointsTabOpenAPI() string { return msgs.text(textEndpointsTabOpenAPI) }
-
-// EndpointsTabExamples says "Examples"
-// in the language the app shows under cx.
-func EndpointsTabExamples(cx *core.Scope) string { return textFor(cx, textEndpointsTabExamples) }
-
-// EndpointsTabExamples is the package's EndpointsTabExamples in the language of msgs.
-func (msgs Messages) EndpointsTabExamples() string { return msgs.text(textEndpointsTabExamples) }
-
-// EndpointsSelectPrompt says "Select an endpoint to inspect documentation, run HTTP requests, or view OpenAPI."
-// in the language the app shows under cx.
-func EndpointsSelectPrompt(cx *core.Scope) string { return textFor(cx, textEndpointsSelectPrompt) }
-
-// EndpointsSelectPrompt is the package's EndpointsSelectPrompt in the language of msgs.
-func (msgs Messages) EndpointsSelectPrompt() string { return msgs.text(textEndpointsSelectPrompt) }
-
-// EndpointsBaseURL says "Base URL"
-// in the language the app shows under cx.
-func EndpointsBaseURL(cx *core.Scope) string { return textFor(cx, textEndpointsBaseURL) }
-
-// EndpointsBaseURL is the package's EndpointsBaseURL in the language of msgs.
-func (msgs Messages) EndpointsBaseURL() string { return msgs.text(textEndpointsBaseURL) }
-
-// EndpointsSource says "Source"
-// in the language the app shows under cx.
-func EndpointsSource(cx *core.Scope) string { return textFor(cx, textEndpointsSource) }
-
-// EndpointsSource is the package's EndpointsSource in the language of msgs.
-func (msgs Messages) EndpointsSource() string { return msgs.text(textEndpointsSource) }
-
-// EndpointsProtocol says "Protocol"
-// in the language the app shows under cx.
-func EndpointsProtocol(cx *core.Scope) string { return textFor(cx, textEndpointsProtocol) }
-
-// EndpointsProtocol is the package's EndpointsProtocol in the language of msgs.
-func (msgs Messages) EndpointsProtocol() string { return msgs.text(textEndpointsProtocol) }
-
-// EndpointsDeprecated says "Deprecated"
-// in the language the app shows under cx.
-func EndpointsDeprecated(cx *core.Scope) string { return textFor(cx, textEndpointsDeprecated) }
-
-// EndpointsDeprecated is the package's EndpointsDeprecated in the language of msgs.
-func (msgs Messages) EndpointsDeprecated() string { return msgs.text(textEndpointsDeprecated) }
-
-// EndpointsConsumes says "Consumes"
-// in the language the app shows under cx.
-func EndpointsConsumes(cx *core.Scope) string { return textFor(cx, textEndpointsConsumes) }
-
-// EndpointsConsumes is the package's EndpointsConsumes in the language of msgs.
-func (msgs Messages) EndpointsConsumes() string { return msgs.text(textEndpointsConsumes) }
-
-// EndpointsProduces says "Produces"
-// in the language the app shows under cx.
-func EndpointsProduces(cx *core.Scope) string { return textFor(cx, textEndpointsProduces) }
-
-// EndpointsProduces is the package's EndpointsProduces in the language of msgs.
-func (msgs Messages) EndpointsProduces() string { return msgs.text(textEndpointsProduces) }
-
-// EndpointsTags says "Tags"
-// in the language the app shows under cx.
-func EndpointsTags(cx *core.Scope) string { return textFor(cx, textEndpointsTags) }
-
-// EndpointsTags is the package's EndpointsTags in the language of msgs.
-func (msgs Messages) EndpointsTags() string { return msgs.text(textEndpointsTags) }
-
-// EndpointsParameters says "Parameters"
-// in the language the app shows under cx.
-func EndpointsParameters(cx *core.Scope) string { return textFor(cx, textEndpointsParameters) }
-
-// EndpointsParameters is the package's EndpointsParameters in the language of msgs.
-func (msgs Messages) EndpointsParameters() string { return msgs.text(textEndpointsParameters) }
-
-// EndpointsNoParameters says "No parameters"
-// in the language the app shows under cx.
-func EndpointsNoParameters(cx *core.Scope) string { return textFor(cx, textEndpointsNoParameters) }
-
-// EndpointsNoParameters is the package's EndpointsNoParameters in the language of msgs.
-func (msgs Messages) EndpointsNoParameters() string { return msgs.text(textEndpointsNoParameters) }
-
-// EndpointsParamName says "Name"
-// in the language the app shows under cx.
-func EndpointsParamName(cx *core.Scope) string { return textFor(cx, textEndpointsParamName) }
-
-// EndpointsParamName is the package's EndpointsParamName in the language of msgs.
-func (msgs Messages) EndpointsParamName() string { return msgs.text(textEndpointsParamName) }
-
-// EndpointsParamIn says "In"
-// in the language the app shows under cx.
-func EndpointsParamIn(cx *core.Scope) string { return textFor(cx, textEndpointsParamIn) }
-
-// EndpointsParamIn is the package's EndpointsParamIn in the language of msgs.
-func (msgs Messages) EndpointsParamIn() string { return msgs.text(textEndpointsParamIn) }
-
-// EndpointsParamType says "Type"
-// in the language the app shows under cx.
-func EndpointsParamType(cx *core.Scope) string { return textFor(cx, textEndpointsParamType) }
-
-// EndpointsParamType is the package's EndpointsParamType in the language of msgs.
-func (msgs Messages) EndpointsParamType() string { return msgs.text(textEndpointsParamType) }
-
-// EndpointsParamRequired says "Required"
-// in the language the app shows under cx.
-func EndpointsParamRequired(cx *core.Scope) string { return textFor(cx, textEndpointsParamRequired) }
-
-// EndpointsParamRequired is the package's EndpointsParamRequired in the language of msgs.
-func (msgs Messages) EndpointsParamRequired() string { return msgs.text(textEndpointsParamRequired) }
-
-// EndpointsParamDefault says "Default"
-// in the language the app shows under cx.
-func EndpointsParamDefault(cx *core.Scope) string { return textFor(cx, textEndpointsParamDefault) }
-
-// EndpointsParamDefault is the package's EndpointsParamDefault in the language of msgs.
-func (msgs Messages) EndpointsParamDefault() string { return msgs.text(textEndpointsParamDefault) }
-
-// EndpointsRequestBody says "Request Body"
-// in the language the app shows under cx.
-func EndpointsRequestBody(cx *core.Scope) string { return textFor(cx, textEndpointsRequestBody) }
-
-// EndpointsRequestBody is the package's EndpointsRequestBody in the language of msgs.
-func (msgs Messages) EndpointsRequestBody() string { return msgs.text(textEndpointsRequestBody) }
-
-// EndpointsSamplePayload says "Sample Payload"
-// in the language the app shows under cx.
-func EndpointsSamplePayload(cx *core.Scope) string { return textFor(cx, textEndpointsSamplePayload) }
-
-// EndpointsSamplePayload is the package's EndpointsSamplePayload in the language of msgs.
-func (msgs Messages) EndpointsSamplePayload() string { return msgs.text(textEndpointsSamplePayload) }
-
-// EndpointsResponses says "Responses"
-// in the language the app shows under cx.
-func EndpointsResponses(cx *core.Scope) string { return textFor(cx, textEndpointsResponses) }
-
-// EndpointsResponses is the package's EndpointsResponses in the language of msgs.
-func (msgs Messages) EndpointsResponses() string { return msgs.text(textEndpointsResponses) }
-
-// EndpointsResetRequest says "Reset Request"
-// in the language the app shows under cx.
-func EndpointsResetRequest(cx *core.Scope) string { return textFor(cx, textEndpointsResetRequest) }
-
-// EndpointsResetRequest is the package's EndpointsResetRequest in the language of msgs.
-func (msgs Messages) EndpointsResetRequest() string { return msgs.text(textEndpointsResetRequest) }
-
-// EndpointsCopySpec says "Copy Specification"
-// in the language the app shows under cx.
-func EndpointsCopySpec(cx *core.Scope) string { return textFor(cx, textEndpointsCopySpec) }
-
-// EndpointsCopySpec is the package's EndpointsCopySpec in the language of msgs.
-func (msgs Messages) EndpointsCopySpec() string { return msgs.text(textEndpointsCopySpec) }
-
-// EndpointsOpenSpecInEditor says "Open in Editor"
-// in the language the app shows under cx.
-func EndpointsOpenSpecInEditor(cx *core.Scope) string {
-	return textFor(cx, textEndpointsOpenSpecInEditor)
-}
-
-// EndpointsOpenSpecInEditor is the package's EndpointsOpenSpecInEditor in the language of msgs.
-func (msgs Messages) EndpointsOpenSpecInEditor() string {
-	return msgs.text(textEndpointsOpenSpecInEditor)
-}
-
-// EndpointsCopyExample says "Copy Example"
-// in the language the app shows under cx.
-func EndpointsCopyExample(cx *core.Scope) string { return textFor(cx, textEndpointsCopyExample) }
-
-// EndpointsCopyExample is the package's EndpointsCopyExample in the language of msgs.
-func (msgs Messages) EndpointsCopyExample() string { return msgs.text(textEndpointsCopyExample) }
-
-// EndpointsExampleLanguage says "Language"
-// in the language the app shows under cx.
-func EndpointsExampleLanguage(cx *core.Scope) string {
-	return textFor(cx, textEndpointsExampleLanguage)
-}
-
-// EndpointsExampleLanguage is the package's EndpointsExampleLanguage in the language of msgs.
-func (msgs Messages) EndpointsExampleLanguage() string {
-	return msgs.text(textEndpointsExampleLanguage)
-}
-
-// EndpointsResizeDetail says "Resize Endpoints Detail"
-// in the language the app shows under cx.
-func EndpointsResizeDetail(cx *core.Scope) string { return textFor(cx, textEndpointsResizeDetail) }
-
-// EndpointsResizeDetail is the package's EndpointsResizeDetail in the language of msgs.
-func (msgs Messages) EndpointsResizeDetail() string { return msgs.text(textEndpointsResizeDetail) }
-
-// EndpointsRestrictedRun says "Running HTTP requests or opening URLs is disabled in Restricted Mode. Trust the project to continue."
-// in the language the app shows under cx.
-func EndpointsRestrictedRun(cx *core.Scope) string { return textFor(cx, textEndpointsRestrictedRun) }
-
-// EndpointsRestrictedRun is the package's EndpointsRestrictedRun in the language of msgs.
-func (msgs Messages) EndpointsRestrictedRun() string { return msgs.text(textEndpointsRestrictedRun) }
-
-// EndpointsSavedSpec says "Saved {file}"
-// in the language the app shows under cx.
-func EndpointsSavedSpec(cx *core.Scope, file string) string { return For(cx).EndpointsSavedSpec(file) }
-
-// EndpointsSavedSpec is the package's EndpointsSavedSpec in the language of msgs.
-func (msgs Messages) EndpointsSavedSpec(file string) string {
-	if i18n.IsPseudo(msgs.lang) {
-		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.EndpointsSavedSpec(file))
-	}
-	s := supplied.Load()
-	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
-		if lang != "" {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(lang, msgs.hc, "endpointsSavedSpec", file); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[lang].EndpointsSavedSpec; f != nil {
-					return f(file)
-				}
-			}
-		} else {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(Source, msgs.hc, "endpointsSavedSpec", file); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[Source].EndpointsSavedSpec; f != nil {
-					return f(file)
-				}
-			}
-		}
-		switch lang {
-		case "", "en":
-			return "Saved " + msgs.arg(file)
-		case "zh-Hans":
-			return "已保存 " + file
-		}
-	}
-}
-
-// EndpointsYes says "Yes"
-// in the language the app shows under cx.
-func EndpointsYes(cx *core.Scope) string { return textFor(cx, textEndpointsYes) }
-
-// EndpointsYes is the package's EndpointsYes in the language of msgs.
-func (msgs Messages) EndpointsYes() string { return msgs.text(textEndpointsYes) }
-
-// EndpointsNo says "No"
-// in the language the app shows under cx.
-func EndpointsNo(cx *core.Scope) string { return textFor(cx, textEndpointsNo) }
-
-// EndpointsNo is the package's EndpointsNo in the language of msgs.
-func (msgs Messages) EndpointsNo() string { return msgs.text(textEndpointsNo) }
-
-// EndpointsRequiredBadge says "required"
-// in the language the app shows under cx.
-func EndpointsRequiredBadge(cx *core.Scope) string { return textFor(cx, textEndpointsRequiredBadge) }
-
-// EndpointsRequiredBadge is the package's EndpointsRequiredBadge in the language of msgs.
-func (msgs Messages) EndpointsRequiredBadge() string { return msgs.text(textEndpointsRequiredBadge) }
 
 // Profiler says "Profiler"
 // in the language the app shows under cx.
@@ -102848,13 +101256,6 @@ func ServicesAddTomcatServer(cx *core.Scope) string { return textFor(cx, textSer
 // ServicesAddTomcatServer is the package's ServicesAddTomcatServer in the language of msgs.
 func (msgs Messages) ServicesAddTomcatServer() string { return msgs.text(textServicesAddTomcatServer) }
 
-// ServicesAddHTTPRequest says "HTTP Request"
-// in the language the app shows under cx.
-func ServicesAddHTTPRequest(cx *core.Scope) string { return textFor(cx, textServicesAddHTTPRequest) }
-
-// ServicesAddHTTPRequest is the package's ServicesAddHTTPRequest in the language of msgs.
-func (msgs Messages) ServicesAddHTTPRequest() string { return msgs.text(textServicesAddHTTPRequest) }
-
 // ServicesEditConfiguration says "Edit Configuration"
 // in the language the app shows under cx.
 func ServicesEditConfiguration(cx *core.Scope) string {
@@ -103328,13 +101729,6 @@ func ServicesNextStackTrace(cx *core.Scope) string { return textFor(cx, textServ
 // ServicesNextStackTrace is the package's ServicesNextStackTrace in the language of msgs.
 func (msgs Messages) ServicesNextStackTrace() string { return msgs.text(textServicesNextStackTrace) }
 
-// ServicesHTTPRequests says "HTTP Requests"
-// in the language the app shows under cx.
-func ServicesHTTPRequests(cx *core.Scope) string { return textFor(cx, textServicesHTTPRequests) }
-
-// ServicesHTTPRequests is the package's ServicesHTTPRequests in the language of msgs.
-func (msgs Messages) ServicesHTTPRequests() string { return msgs.text(textServicesHTTPRequests) }
-
 // ServicesNoServices says "No services configured. Click + to add a service or run configuration type."
 // in the language the app shows under cx.
 func ServicesNoServices(cx *core.Scope) string { return textFor(cx, textServicesNoServices) }
@@ -103733,6 +102127,28 @@ func (msgs Messages) ServicesMappingsFilterPlaceholder() string {
 	return msgs.text(textServicesMappingsFilterPlaceholder)
 }
 
+// ServicesMappingsMethodFilter says "HTTP Method"
+// in the language the app shows under cx.
+func ServicesMappingsMethodFilter(cx *core.Scope) string {
+	return textFor(cx, textServicesMappingsMethodFilter)
+}
+
+// ServicesMappingsMethodFilter is the package's ServicesMappingsMethodFilter in the language of msgs.
+func (msgs Messages) ServicesMappingsMethodFilter() string {
+	return msgs.text(textServicesMappingsMethodFilter)
+}
+
+// ServicesMappingsAllMethods says "All methods"
+// in the language the app shows under cx.
+func ServicesMappingsAllMethods(cx *core.Scope) string {
+	return textFor(cx, textServicesMappingsAllMethods)
+}
+
+// ServicesMappingsAllMethods is the package's ServicesMappingsAllMethods in the language of msgs.
+func (msgs Messages) ServicesMappingsAllMethods() string {
+	return msgs.text(textServicesMappingsAllMethods)
+}
+
 // ServicesMappingsShowFramework says "Show Framework Mappings"
 // in the language the app shows under cx.
 func ServicesMappingsShowFramework(cx *core.Scope) string {
@@ -103750,17 +102166,6 @@ func ServicesMappingsEmpty(cx *core.Scope) string { return textFor(cx, textServi
 
 // ServicesMappingsEmpty is the package's ServicesMappingsEmpty in the language of msgs.
 func (msgs Messages) ServicesMappingsEmpty() string { return msgs.text(textServicesMappingsEmpty) }
-
-// ServicesMappingsFallbackBanner says "Live Actuator mappings unavailable — showing static source endpoints."
-// in the language the app shows under cx.
-func ServicesMappingsFallbackBanner(cx *core.Scope) string {
-	return textFor(cx, textServicesMappingsFallbackBanner)
-}
-
-// ServicesMappingsFallbackBanner is the package's ServicesMappingsFallbackBanner in the language of msgs.
-func (msgs Messages) ServicesMappingsFallbackBanner() string {
-	return msgs.text(textServicesMappingsFallbackBanner)
-}
 
 // ServicesMappingsHandler says "Handler"
 // in the language the app shows under cx.
@@ -104011,49 +102416,6 @@ func (msgs Messages) ServicesPerformanceUnavailable() string {
 	return msgs.text(textServicesPerformanceUnavailable)
 }
 
-// SettingsGutterEndpoints says "Endpoints"
-// in the language the app shows under cx.
-func SettingsGutterEndpoints(cx *core.Scope) string { return textFor(cx, textSettingsGutterEndpoints) }
-
-// SettingsGutterEndpoints is the package's SettingsGutterEndpoints in the language of msgs.
-func (msgs Messages) SettingsGutterEndpoints() string { return msgs.text(textSettingsGutterEndpoints) }
-
-// GoToURLMapping says "Go to URL Mapping…"
-// in the language the app shows under cx.
-func GoToURLMapping(cx *core.Scope) string { return textFor(cx, textGoToURLMapping) }
-
-// GoToURLMapping is the package's GoToURLMapping in the language of msgs.
-func (msgs Messages) GoToURLMapping() string { return msgs.text(textGoToURLMapping) }
-
-// EndpointsShowInToolWindow says "Show in Endpoints"
-// in the language the app shows under cx.
-func EndpointsShowInToolWindow(cx *core.Scope) string {
-	return textFor(cx, textEndpointsShowInToolWindow)
-}
-
-// EndpointsShowInToolWindow is the package's EndpointsShowInToolWindow in the language of msgs.
-func (msgs Messages) EndpointsShowInToolWindow() string {
-	return msgs.text(textEndpointsShowInToolWindow)
-}
-
-// EndpointsFindUsages says "Find Usages"
-// in the language the app shows under cx.
-func EndpointsFindUsages(cx *core.Scope) string { return textFor(cx, textEndpointsFindUsages) }
-
-// EndpointsFindUsages is the package's EndpointsFindUsages in the language of msgs.
-func (msgs Messages) EndpointsFindUsages() string { return msgs.text(textEndpointsFindUsages) }
-
-// EndpointsSearchPlaceholder says "Search endpoints or URLs…"
-// in the language the app shows under cx.
-func EndpointsSearchPlaceholder(cx *core.Scope) string {
-	return textFor(cx, textEndpointsSearchPlaceholder)
-}
-
-// EndpointsSearchPlaceholder is the package's EndpointsSearchPlaceholder in the language of msgs.
-func (msgs Messages) EndpointsSearchPlaceholder() string {
-	return msgs.text(textEndpointsSearchPlaceholder)
-}
-
 // ServicesDockerContainers says "Containers"
 // in the language the app shows under cx.
 func ServicesDockerContainers(cx *core.Scope) string {
@@ -104292,83 +102654,6 @@ func ServicesDockerStatsStopped(cx *core.Scope) string {
 // ServicesDockerStatsStopped is the package's ServicesDockerStatsStopped in the language of msgs.
 func (msgs Messages) ServicesDockerStatsStopped() string {
 	return msgs.text(textServicesDockerStatsStopped)
-}
-
-// ServicesHTTPRerun says "Rerun Request"
-// in the language the app shows under cx.
-func ServicesHTTPRerun(cx *core.Scope) string { return textFor(cx, textServicesHTTPRerun) }
-
-// ServicesHTTPRerun is the package's ServicesHTTPRerun in the language of msgs.
-func (msgs Messages) ServicesHTTPRerun() string { return msgs.text(textServicesHTTPRerun) }
-
-// ServicesHTTPOpenSource says "Open Source"
-// in the language the app shows under cx.
-func ServicesHTTPOpenSource(cx *core.Scope) string { return textFor(cx, textServicesHTTPOpenSource) }
-
-// ServicesHTTPOpenSource is the package's ServicesHTTPOpenSource in the language of msgs.
-func (msgs Messages) ServicesHTTPOpenSource() string { return msgs.text(textServicesHTTPOpenSource) }
-
-// ServicesHTTPCopyCurl says "Copy as cURL"
-// in the language the app shows under cx.
-func ServicesHTTPCopyCurl(cx *core.Scope) string { return textFor(cx, textServicesHTTPCopyCurl) }
-
-// ServicesHTTPCopyCurl is the package's ServicesHTTPCopyCurl in the language of msgs.
-func (msgs Messages) ServicesHTTPCopyCurl() string { return msgs.text(textServicesHTTPCopyCurl) }
-
-// ServicesHTTPClearHistory says "Clear History"
-// in the language the app shows under cx.
-func ServicesHTTPClearHistory(cx *core.Scope) string {
-	return textFor(cx, textServicesHTTPClearHistory)
-}
-
-// ServicesHTTPClearHistory is the package's ServicesHTTPClearHistory in the language of msgs.
-func (msgs Messages) ServicesHTTPClearHistory() string {
-	return msgs.text(textServicesHTTPClearHistory)
-}
-
-// ServicesHTTPHistorySummary says "{total} requests ({errors} failed)"
-// in the language the app shows under cx.
-func ServicesHTTPHistorySummary(cx *core.Scope, total string, errors string) string {
-	return For(cx).ServicesHTTPHistorySummary(total, errors)
-}
-
-// ServicesHTTPHistorySummary is the package's ServicesHTTPHistorySummary in the language of msgs.
-func (msgs Messages) ServicesHTTPHistorySummary(total string, errors string) string {
-	if i18n.IsPseudo(msgs.lang) {
-		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.ServicesHTTPHistorySummary(total, errors))
-	}
-	s := supplied.Load()
-	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
-		if lang != "" {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(lang, msgs.hc, "servicesHTTPHistorySummary", total, errors); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[lang].ServicesHTTPHistorySummary; f != nil {
-					return f(total, errors)
-				}
-			}
-		} else {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(Source, msgs.hc, "servicesHTTPHistorySummary", total, errors); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[Source].ServicesHTTPHistorySummary; f != nil {
-					return f(total, errors)
-				}
-			}
-		}
-		switch lang {
-		case "", "en":
-			return msgs.arg(total) + " requests (" + msgs.arg(errors) + " failed)"
-		case "zh-Hans":
-			return total + " 条请求（" + errors + " 条失败）"
-		}
-	}
 }
 
 // ServicesTomcatTabServer says "Server"

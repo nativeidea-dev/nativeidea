@@ -120,7 +120,6 @@ func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) 
 		selectionMatch:     core.NewSignal(cx, selectionMatchState{}),
 		dartClosingLabels:  core.NewSignalFunc(cx, dartls.ClosingLabelSnapshot{}, dartls.EqualClosingLabelSnapshots),
 		find:               newEditorFindState(cx),
-		httpBlocks:         core.NewSignalFunc(cx, []workspace.HTTPRequestBlock(nil), nil),
 		graphqlSent:        core.NewSignalFunc(cx, []workspace.ByteRange(nil), slices.Equal),
 		spelling:           core.NewSignalFunc(cx, spellingReport{}, nil),
 		annotations:        core.NewSignal(cx, false),

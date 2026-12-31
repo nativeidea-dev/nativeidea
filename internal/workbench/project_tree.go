@@ -94,8 +94,6 @@ type projectTree struct {
 	remoteResources    *remoteResourceMonitor
 	localHistory       workspace.LocalHistory
 	goCache            string
-	http               *httpWorkbench
-	endpoints          *projectEndpoints
 	javaHierarchy      *workspace.JavaHierarchyIndex
 	springIndex        *workspace.SpringIndex
 	profiler           *projectProfiler
@@ -366,8 +364,6 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		remoteResources: newRemoteResourceMonitor(w.cx),
 		localHistory:    workspace.NewLocalHistory(w.cx.DataDir(), canonical),
 		goCache:         w.goCache,
-		http:            newHTTPWorkbench(w.cx, root.Path),
-		endpoints:       newProjectEndpoints(w.cx),
 		javaHierarchy:   workspace.NewJavaHierarchyIndex(),
 		springIndex:     workspace.NewSpringIndex(),
 		profiler:        newProjectProfiler(w.cx),

@@ -357,8 +357,6 @@ func (w *workbench) dockContent(cx *core.Scope, tree *projectTree, id string) co
 		return w.goBuildView(cx, tree)
 	case servicesPaneID:
 		return w.servicesView(cx, tree)
-	case endpointsPaneID:
-		return w.endpointsView(cx, tree)
 	case profilerPaneID:
 		return w.profilerView(cx, tree)
 	case terminalPaneID:

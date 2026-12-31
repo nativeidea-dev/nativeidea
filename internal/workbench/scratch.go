@@ -65,7 +65,6 @@ var scratchLanguages = []scratchLanguage{
 	{"Haskell", "hs", ""},
 	{"HCL", "hcl", ""},
 	{"HTML", "html", ""},
-	{"HTTP Request", "http", ""},
 	{"Ignore File", "gitignore", ""},
 	{"INI", "ini", ""},
 	{"Java", "java", "class Scratch {\n    public static void main(String[] args) {\n        $END$\n    }\n}\n"},

@@ -184,53 +184,8 @@ public class DemoApplication {
 	app.Resize(1280, 760)
 	app.Settle()
 
-	// 1c. Capture HTTP Request tree & detail state (verifying single HTTP method, NO duplicate "POST POST").
-	var httpSampleID string
 	app.Post(func() {
 		tree := w.project.Get()
-		req := workspace.HTTPRequest{
-			Method:  "POST",
-			URL:     "http://localhost:8080/api/v1/orders",
-			Headers: []workspace.HTTPHeader{{Name: "Content-Type", Value: "application/json"}},
-			Body:    `{"item":"book","qty":2}`,
-		}
-		resp := workspace.HTTPResponse{
-			StatusCode: 200,
-			Status:     "200 OK",
-			Protocol:   "HTTP/1.1",
-			Headers:    []workspace.HTTPHeader{{Name: "Content-Type", Value: "application/json"}},
-			Body:       `{"id":42,"status":"CREATED"}`,
-			Size:       28,
-			Elapsed:    14 * time.Millisecond,
-		}
-		// Simulate the exact label shape produced by runHTTPRequests ("POST /api/v1/orders").
-		ex := workspace.NewHTTPExchange("requests.http", "POST /api/v1/orders", 1, req, resp, nil)
-		httpSampleID = ex.Entry.ID
-		tree.http.add(&httpExchange{HTTPExchange: ex, formatted: resp.FormattedBody()})
-		tree.services.showGroup(servicesGroupHTTP)
-		tree.services.selectNode(servicesHTTPPrefix + httpSampleID)
-	})
-	app.WaitFor("id:services.http.detail.panel", uiWait)
-	app.WaitFor(`id:services.http.toolbar >> text:"POST"`, uiWait)
-	app.WaitFor(`id:services.http.toolbar >> text:"/api/v1/orders"`, uiWait)
-	if app.Find("id:services.http.detail.method").Text != "POST" {
-		t.Fatalf("http detail method = %q, want POST", app.Find("id:services.http.detail.method").Text)
-	}
-	if app.Find("id:services.http.detail.target").Text != "/api/v1/orders" {
-		t.Fatalf("http detail target = %q, want /api/v1/orders", app.Find("id:services.http.detail.target").Text)
-	}
-	if app.Exists("id:services.tree.row.http:" + httpSampleID + " >> text:POST POST") {
-		t.Fatal("HTTP tree row rendered duplicate POST POST method")
-	}
-	captureTo("services-verify-http.png")
-
-	// Clean up synthetic HTTP entry before running Spring Boot session capture.
-	app.Post(func() {
-		tree := w.project.Get()
-		tree.http.entries.Set(nil)
-		tree.http.active.Set(nil)
-		tree.http.selected.Set("")
-		tree.services.hideExplicitGroup(servicesGroupHTTP)
 		activeCfgMu.Lock()
 		cid := activeCfg.ID
 		activeCfgMu.Unlock()

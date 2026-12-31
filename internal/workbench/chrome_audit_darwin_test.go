@@ -310,14 +310,14 @@ func TestMainChromeAuditMacOS(t *testing.T) {
 	win.Key("Escape")
 	win.WaitForGone("id:workbench-menu", uiWait)
 
-	// === 9. Main Window + Tool Windows (Problems + Structure + Git + Services + Endpoints + Terminal in zh-Hans) ===
+	// === 9. Main Window + Tool Windows (Problems + Structure + Git + Services + Terminal in zh-Hans) ===
 	win.Press("id:problems.toggle")
 	win.WaitFor("id:problems-tool-window", uiWait)
 	win.Press("id:structure.toggle")
 	win.WaitFor("id:structure-tool-window", uiWait)
 	snap("main-window-toolwindows.png")
 
-	// Also verify Git, Services, Endpoints, Terminal tool windows open cleanly.
+	// Also verify Git, Services, Terminal tool windows open cleanly.
 	win.Press("id:git.toggle")
 	win.WaitFor("id:git-tool-window", uiWait)
 	snap("git-toolwindow.png")
@@ -325,10 +325,6 @@ func TestMainChromeAuditMacOS(t *testing.T) {
 	app.Post(func() { w.runAction(servicesToolID) })
 	win.WaitFor("id:services-tool-window", uiWait)
 	snap("services-toolwindow.png")
-
-	app.Post(func() { w.runAction(endpointsToolID) })
-	win.WaitFor("id:endpoints-tool-window", uiWait)
-	snap("endpoints-toolwindow.png")
 
 	win.Press("id:terminal.toggle")
 	win.WaitFor("id:terminal-tool-window", uiWait)

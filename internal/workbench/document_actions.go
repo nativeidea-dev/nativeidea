@@ -14,6 +14,13 @@ import (
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
+func absoluteDocumentPath(tree *projectTree, path string) string {
+	if tree == nil || filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(tree.root.Path, path)
+}
+
 func hasPendingChanges(tabs []*buffer) bool {
 	return slices.ContainsFunc(tabs, func(b *buffer) bool { return b.dirty.Get() || b.saving.Get() || b.modifiedInput() })
 }
@@ -271,7 +278,6 @@ func (w *workbench) writeDocument(b *buffer, asCopy, automatic bool, done func(b
 						w.refreshProjectCSSVars(tree)
 					}
 					tree.todo.invalidate()
-					tree.endpoints.invalidate(next.Path)
 					tree.invalidateJavaFileCache(next.Path)
 					w.refreshGitStatus(tree)
 					if !asCopy && !b.dirty.Get() {

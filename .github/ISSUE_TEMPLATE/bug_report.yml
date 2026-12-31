@@ -46,7 +46,6 @@ body:
         - Debugger / DAP (调试器)
         - Git / VCS (版本控制)
         - Services (服务)
-        - Endpoints (端点)
         - Plugins / Marketplace (插件 / 插件市场)
         - UI / Layout / Theme (界面 / 布局 / 主题)
         - Performance / Memory (性能 / 内存)

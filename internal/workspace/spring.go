@@ -147,7 +147,7 @@ func DiscoverSpringModel(ctx context.Context, root *Folder, overlays map[string]
 		ignoreRules = parseGitignore(string(data))
 	}
 
-	var files []endpointSourceFile
+	var files []sourceScanFile
 	seen := make(map[string]bool)
 
 	walkErr := filepath.WalkDir(root.Path, func(p string, d fs.DirEntry, err error) error {
@@ -167,7 +167,7 @@ func DiscoverSpringModel(ctx context.Context, root *Folder, overlays map[string]
 		slashRel := filepath.ToSlash(rel)
 		name := d.Name()
 		if d.IsDir() {
-			if endpointSkipDirs[name] || root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, true) {
+			if sourceScanSkipDirs[name] || root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, true) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -184,18 +184,18 @@ func DiscoverSpringModel(ctx context.Context, root *Folder, overlays map[string]
 		}
 		seen[slashRel] = true
 		if overlay, ok := normalizedOverlays[slashRel]; ok {
-			files = append(files, endpointSourceFile{rel: slashRel, ext: ext, text: overlay})
+			files = append(files, sourceScanFile{rel: slashRel, ext: ext, text: overlay})
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || info.Size() > endpointMaxFileSize {
+		if err != nil || info.Size() > sourceScanMaxFileSize {
 			return nil
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
 			return nil
 		}
-		files = append(files, endpointSourceFile{rel: slashRel, ext: ext, text: string(data)})
+		files = append(files, sourceScanFile{rel: slashRel, ext: ext, text: string(data)})
 		return nil
 	})
 	if walkErr != nil && ctx.Err() != nil {
@@ -213,7 +213,7 @@ func DiscoverSpringModel(ctx context.Context, root *Folder, overlays map[string]
 		if root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, false) {
 			continue
 		}
-		files = append(files, endpointSourceFile{rel: slashRel, ext: ext, text: text})
+		files = append(files, sourceScanFile{rel: slashRel, ext: ext, text: text})
 	}
 
 	return AnalyzeSpringSources(files), nil
@@ -227,7 +227,7 @@ type springParsedFile struct {
 	pointcuts  map[string]string
 }
 
-func parseSpringSourceFile(f endpointSourceFile) springParsedFile {
+func parseSpringSourceFile(f sourceScanFile) springParsedFile {
 	var parsed springParsedFile
 	type parsedClass struct {
 		pkg          string
@@ -550,7 +550,7 @@ func buildSpringModelFromParsed(parsedFiles []springParsedFile) *SpringModel {
 }
 
 // AnalyzeSpringSources performs pure in-memory Spring bean, injection, and AOP analysis.
-func AnalyzeSpringSources(files []endpointSourceFile) *SpringModel {
+func AnalyzeSpringSources(files []sourceScanFile) *SpringModel {
 	parsed := make([]springParsedFile, len(files))
 	for i, f := range files {
 		parsed[i] = parseSpringSourceFile(f)
@@ -658,9 +658,9 @@ func (idx *SpringIndex) Model(ctx context.Context, root *Folder, overlays map[st
 	for rel, entry := range idx.files {
 		if text, ok := normOverlays[rel]; ok {
 			seen[rel] = true
-			if len(text) <= endpointMaxFileSize {
+			if len(text) <= sourceScanMaxFileSize {
 				ext := strings.ToLower(path.Ext(rel))
-				parsed = append(parsed, parseSpringSourceFile(endpointSourceFile{rel: rel, ext: ext, text: text}))
+				parsed = append(parsed, parseSpringSourceFile(sourceScanFile{rel: rel, ext: ext, text: text}))
 			}
 			continue
 		}
@@ -670,7 +670,7 @@ func (idx *SpringIndex) Model(ctx context.Context, root *Folder, overlays map[st
 	idx.mu.Unlock()
 
 	for rel, text := range normOverlays {
-		if seen[rel] || len(text) > endpointMaxFileSize {
+		if seen[rel] || len(text) > sourceScanMaxFileSize {
 			continue
 		}
 		ext := strings.ToLower(path.Ext(rel))
@@ -680,7 +680,7 @@ func (idx *SpringIndex) Model(ctx context.Context, root *Folder, overlays map[st
 		if root.HiddenPath(rel) {
 			continue
 		}
-		parsed = append(parsed, parseSpringSourceFile(endpointSourceFile{rel: rel, ext: ext, text: text}))
+		parsed = append(parsed, parseSpringSourceFile(sourceScanFile{rel: rel, ext: ext, text: text}))
 	}
 
 	model := buildSpringModelFromParsed(parsed)
@@ -750,7 +750,7 @@ func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
 			}
 			absPath := filepath.Join(root.Path, filepath.FromSlash(rel))
 			info, err := os.Stat(absPath)
-			if err != nil || info.IsDir() || info.Size() > endpointMaxFileSize {
+			if err != nil || info.IsDir() || info.Size() > sourceScanMaxFileSize {
 				removed = append(removed, rel)
 				continue
 			}
@@ -762,7 +762,7 @@ func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
 			updated[rel] = cachedSpringEntry{
 				modTime: info.ModTime().UnixNano(),
 				size:    info.Size(),
-				parsed:  parseSpringSourceFile(endpointSourceFile{rel: rel, ext: ext, text: string(data)}),
+				parsed:  parseSpringSourceFile(sourceScanFile{rel: rel, ext: ext, text: string(data)}),
 			}
 		}
 		idx.mu.Lock()
@@ -820,7 +820,7 @@ func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
 		slashRel := filepath.ToSlash(rel)
 		name := d.Name()
 		if d.IsDir() {
-			if endpointSkipDirs[name] || root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, true) {
+			if sourceScanSkipDirs[name] || root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, true) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -836,7 +836,7 @@ func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > endpointMaxFileSize {
+		if err != nil || !info.Mode().IsRegular() || info.Size() > sourceScanMaxFileSize {
 			return nil
 		}
 		count++
@@ -888,7 +888,7 @@ func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
 					results[i] = cachedSpringEntry{
 						modTime: c.modTime,
 						size:    c.size,
-						parsed:  parseSpringSourceFile(endpointSourceFile{rel: c.rel, ext: c.ext, text: string(data)}),
+						parsed:  parseSpringSourceFile(sourceScanFile{rel: c.rel, ext: c.ext, text: string(data)}),
 					}
 					valid[i] = true
 				}
@@ -1467,4 +1467,124 @@ func stripLeadingAnnotations(line string) string {
 		s = strings.TrimSpace(s[i:])
 	}
 	return s
+}
+
+var (
+	reJavaTypeDecl   = regexp.MustCompile(`(?:^|\s)(?:public\s+|protected\s+|private\s+|abstract\s+|final\s+|sealed\s+|open\s+|internal\s+|data\s+)*(class|interface)\s+([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]*>)?\s*([^{;]*)`)
+	reJavaImplements = regexp.MustCompile(`\bimplements\s+([^;{]+)`)
+	reJavaExtends    = regexp.MustCompile(`\bextends\s+([^;{]+)`)
+	reQuotedString   = regexp.MustCompile(`"([^"]*)"|'([^']*)'`)
+)
+
+func extractAllQuotedStrings(s string) []string {
+	var out []string
+	for _, m := range reQuotedString.FindAllStringSubmatch(s, -1) {
+		if m[1] != "" || strings.Contains(m[0], `""`) {
+			out = append(out, m[1])
+		} else {
+			out = append(out, m[2])
+		}
+	}
+	return out
+}
+
+func parseSpringSuperTypes(clause string, isKotlin bool) []string {
+	var out []string
+	addList := func(s string) {
+		depth := 0
+		var clean strings.Builder
+		for _, r := range s {
+			switch r {
+			case '<':
+				depth++
+			case '>':
+				if depth > 0 {
+					depth--
+				}
+			default:
+				if depth == 0 {
+					clean.WriteRune(r)
+				}
+			}
+		}
+		for _, part := range strings.Split(clean.String(), ",") {
+			part = strings.TrimSpace(part)
+			if idx := strings.IndexAny(part, " ("); idx >= 0 {
+				part = part[:idx]
+			}
+			if dot := strings.LastIndex(part, "."); dot >= 0 {
+				part = part[dot+1:]
+			}
+			if part != "" && part != "extends" && part != "implements" {
+				out = append(out, part)
+			}
+		}
+	}
+	if isKotlin {
+		if idx := strings.Index(clause, ":"); idx >= 0 {
+			rest := clause[idx+1:]
+			if whereIdx := strings.Index(rest, " where "); whereIdx >= 0 {
+				rest = rest[:whereIdx]
+			}
+			addList(rest)
+		}
+		return out
+	}
+	for _, re := range []*regexp.Regexp{reJavaImplements, reJavaExtends} {
+		if m := re.FindStringSubmatch(clause); len(m) > 1 {
+			sub := m[1]
+			if other := strings.Index(sub, " implements "); other >= 0 {
+				sub = sub[:other]
+			}
+			if other := strings.Index(sub, " extends "); other >= 0 {
+				sub = sub[:other]
+			}
+			addList(sub)
+		}
+	}
+	return out
+}
+
+func isControlKeyword(s string) bool {
+	switch s {
+	case "if", "for", "while", "switch", "catch", "synchronized", "return", "new", "throw", "super", "this":
+		return true
+	}
+	return false
+}
+
+func countBracesOutsideStrings(line string) int {
+	delta := 0
+	inSingle, inDouble, escaped := false, false, false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && (inSingle || inDouble) {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if inSingle || inDouble {
+			continue
+		}
+		if c == '/' && i+1 < len(line) && line[i+1] == '/' {
+			break
+		}
+		if c == '{' {
+			delta++
+		} else if c == '}' {
+			delta--
+		}
+	}
+	return delta
 }

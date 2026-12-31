@@ -50,9 +50,6 @@ func TestMoreToolWindowsMenu(t *testing.T) {
 			t.Fatalf("tool window item %q at %v, disabled %v (expected index %d, Y %v)", label, bounds, entry.Props.Disabled, i, popup.Origin.Y+7+core.Points(i)*24)
 		}
 	}
-	if app.Exists(item(tr.Endpoints())) {
-		t.Fatal("Endpoints should be pinned to the right stripe by default, not in More Tool Windows")
-	}
 	takeExecutionScreenshot(t, app, "tool-windows-more-left")
 	app.WaitUntil(uiWait, func() bool { return app.Find(item(labels[0])).Focused })
 	app.Key("Down")
@@ -720,7 +717,7 @@ func TestStripeGitDisabledAndSessionContentRestore(t *testing.T) {
 	})
 	app.WaitFor("id:project-pane", uiWait)
 	app.Find("id:project-stripe >> id:git.toggle")
-	app.Find("id:right-tool-stripe >> id:endpoints.toggle")
+	app.Find("id:right-tool-stripe >> id:notifications.toggle")
 
 	// Open Git dock, then disable Git integration -> Git disappears from stripe, More menu, and hides open dock.
 	app.Post(func() { w.project.Get().docks.show(gitPaneID) })
@@ -784,7 +781,6 @@ func TestStripeEmptyUnmountsResizeHandleAndNameMode(t *testing.T) {
 	app.Post(func() {
 		tree := w.project.Get()
 		w.removeDockButton(tree, notificationsPane)
-		w.removeDockButton(tree, endpointsPaneID)
 	})
 	app.WaitForGone("id:stripe.resize.right", uiWait)
 

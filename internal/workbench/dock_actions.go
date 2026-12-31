@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -51,7 +52,7 @@ type toolWindow struct {
 // Default stripe placement and order follow the workbench tool-window registrations
 // (excluding deferred Database and Agents): LeftTop (Project, Commit),
 // LeftBottom (Structure), BottomLeft (Terminal, Problems, Git),
-// RightTop (Notifications, Endpoints).
+// RightTop (Notifications).
 var toolWindows = []toolWindow{
 	{projectPaneID, projectToolID, docking.LeftTop, icons.ToolProject, false},
 	{commitPaneID, commitToolID, docking.LeftTop, icons.ToolCommit, false},
@@ -64,7 +65,6 @@ var toolWindows = []toolWindow{
 	{remoteHostPaneID, remoteHostToolID, docking.RightTop, icons.Remote, true},
 	{coveragePaneID, coverageToolID, docking.RightTop, icons.ToolCoverage, true},
 	{hierarchyPaneID, hierarchyToolID, docking.RightTop, icons.ToolHierarchy, true},
-	{endpointsPaneID, endpointsToolID, docking.RightTop, icons.ToolEndpoints, false},
 	{frameworksPaneID, frameworksToolID, docking.RightTop, icons.Layers, true},
 	{plotsPaneID, plotsToolID, docking.RightTop, icons.FileImage, true},
 	{documentationPaneID, documentationToolID, docking.RightBottom, icons.Info, true},
@@ -182,7 +182,46 @@ func (t *projectTree) restoreDocks(saved *docking.Layout, projectHidden bool) {
 	t.applyDockLayout(layout)
 }
 
+func scrubRemovedDockID(layout *docking.Layout, id string) {
+	if layout == nil || id == "" {
+		return
+	}
+	for slot, vis := range layout.Visible {
+		if vis == id {
+			layout.Visible[slot] = ""
+		}
+	}
+	if layout.Maximized == id {
+		layout.Maximized = ""
+	}
+	if _, ok := layout.Placements[id]; ok {
+		layout.Placements = maps.Clone(layout.Placements)
+		delete(layout.Placements, id)
+	}
+	if _, ok := layout.Orders[id]; ok {
+		layout.Orders = maps.Clone(layout.Orders)
+		delete(layout.Orders, id)
+	}
+	if _, ok := layout.Buttons[id]; ok {
+		layout.Buttons = maps.Clone(layout.Buttons)
+		delete(layout.Buttons, id)
+	}
+	if _, ok := layout.ViewModes[id]; ok {
+		layout.ViewModes = maps.Clone(layout.ViewModes)
+		delete(layout.ViewModes, id)
+	}
+	if _, ok := layout.WindowSizes[id]; ok {
+		layout.WindowSizes = maps.Clone(layout.WindowSizes)
+		delete(layout.WindowSizes, id)
+	}
+	if _, ok := layout.MaximizedWindows[id]; ok {
+		layout.MaximizedWindows = maps.Clone(layout.MaximizedWindows)
+		delete(layout.MaximizedWindows, id)
+	}
+}
+
 func (t *projectTree) applyDockLayout(layout docking.Layout) {
+	scrubRemovedDockID(&layout, "endpoints")
 	defaults := docking.Default()
 	for side, size := range layout.Sizes {
 		if size <= 0 {
@@ -457,8 +496,6 @@ func (w *workbench) dockActions(projectRequired func(locales.Messages) string) a
 		activate(usagesToolID, usagesPaneID, "", locales.Messages.GoFindUsages, projectRequired),
 		{id: servicesToolID, label: locales.Messages.Services, menu: windowMenu, shortcut: modifier + "8", keyWhen: core.KeyAlways,
 			reason: projectRequired, run: w.toggleServices},
-		{id: endpointsToolID, label: locales.Messages.Endpoints, menu: windowMenu, keyWhen: core.KeyAlways,
-			reason: projectRequired, run: w.toggleEndpoints},
 		{id: compareToolID, label: locales.Messages.Compare, menu: windowMenu, reason: func(tr locales.Messages) string {
 			if why := projectRequired(tr); why != "" {
 				return why

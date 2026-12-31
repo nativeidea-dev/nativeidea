@@ -112,7 +112,6 @@ type buffer struct {
 	pythonRunTargets           []workspace.PythonRunnableTarget
 	dartClosingLabels          *core.Signal[dartls.ClosingLabelSnapshot]
 	find                       *editorFindState
-	httpBlocks                 *core.Signal[[]workspace.HTTPRequestBlock]
 	graphqlSent                *core.Signal[[]workspace.ByteRange]
 	markdown                   *markdownState
 	svgPreview                 *svgPreviewState
@@ -179,7 +178,6 @@ type workbench struct {
 	hoverQuickFixProvider            func(path, lang string, d baseeditor.Diagnostic) (*hoverQuickFix, bool)
 	inlayHintPreferences             *core.Persisted[inlayHintPreferences]
 	problemsOptions                  *core.Persisted[problemsOptions]
-	endpointsOptions                 *core.Persisted[endpointsViewOptions]
 	problemFiles                     *core.Memo[map[string][]baseeditor.Diagnostic]
 	problemErrorCount                *core.Memo[int]
 	editorGeneralPreferences         *core.Persisted[editorGeneralPreferences]
@@ -358,7 +356,6 @@ type workbench struct {
 	runConfigDraftSeed               *goRunConfig
 	runConfigInvoker                 *core.Ref
 	commandHistory                   *core.Persisted[map[string][]string]
-	httpEnvironments                 *core.Persisted[map[string]string]
 	httpProxy                        *core.Persisted[workspace.HTTPProxySettings]
 	httpProxyRuntime                 *httpProxyRuntime
 	settings                         *settingsDialog
@@ -610,7 +607,6 @@ func newWorkbenchWithOptions(cx *core.Scope, secondaryWindow bool) *workbench {
 		gitAnnotationPrefs:         core.NewPersisted(cx, "gitAnnotationOptions", defaultGitAnnotationOptions(), core.PersistOptions{}),
 		runChooser:                 core.NewSignal(cx, runChooserClosed),
 		commandHistory:             core.NewPersisted(cx, "runAnythingHistory", map[string][]string{}, core.PersistOptions{}),
-		httpEnvironments:           core.NewPersisted(cx, "httpEnvironments", map[string]string{}, core.PersistOptions{}),
 		httpProxy:                  core.NewPersisted(cx, "httpProxy", workspace.HTTPProxySettings{}, core.PersistOptions{}),
 		settingsInSeparateWindow:   core.NewPersisted(cx, "settingsInSeparateWindow", true, core.PersistOptions{}),
 		settingsWindowOpen:         core.NewSignal(cx, false),
@@ -690,7 +686,6 @@ func newWorkbenchWithOptions(cx *core.Scope, secondaryWindow bool) *workbench {
 		codeEditingPreferences:      core.NewPersisted(cx, "codeEditingPreferences", codeEditingPreferences{}, core.PersistOptions{}),
 		inlayHintPreferences:        core.NewPersisted(cx, "editor.inlayHints.v1", defaultInlayHintPreferences, core.PersistOptions{}),
 		problemsOptions:             core.NewPersisted(cx, "problemsOptions", problemsOptions{BySeverity: true}, core.PersistOptions{}),
-		endpointsOptions:            core.NewPersisted(cx, "endpointsViewOptions", defaultEndpointsViewOptions(), core.PersistOptions{}),
 		editorGeneralPreferences:    core.NewPersisted(cx, "editorGeneralPreferences", defaultEditorGeneralPreferences, core.PersistOptions{}),
 		editorGeneralProjects:       core.NewPersisted(cx, "editorGeneralProjects", map[string]editorGeneralOverrides{}, core.PersistOptions{}),
 		codeStylePreferences:        core.NewPersisted(cx, "editorCodeStyle", defaultCodeStylePreferences(), core.PersistOptions{}),

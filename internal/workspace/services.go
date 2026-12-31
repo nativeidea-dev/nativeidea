@@ -1222,11 +1222,6 @@ var (
 	reSpringLogProfiles   = regexp.MustCompile(`(?i)The\s+following\s+\d+\s+profiles?\s+(?:is|are)\s+active:\s*([^\r\n]+)`)
 	reSpringBannerVersion = regexp.MustCompile(`::\s*Spring\s+Boot\s*::\s*\(v?([0-9][0-9A-Za-z._-]+)\)`)
 	reSpringSafeProfile   = regexp.MustCompile(`^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$`)
-	// Kept for package-level callers such as endpoints.go.
-	reSpringPropPort = regexp.MustCompile(`(?m)^\s*server\.port\s*[:=]\s*(\d+)`)
-	reSpringPropCtx  = regexp.MustCompile(`(?m)^\s*server\.servlet\.context-path\s*[:=]\s*([^\s#]+)`)
-	reSpringYAMLPort = regexp.MustCompile(`(?m)^\s+port\s*:\s*(\d+)`)
-	reSpringYAMLCtx  = regexp.MustCompile(`(?m)^\s+context-path\s*:\s*([^\s#]+)`)
 )
 
 // ResolveSpringBootService resolves the HTTP scheme, host, port, context path, and Actuator metadata

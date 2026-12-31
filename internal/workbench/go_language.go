@@ -465,7 +465,7 @@ func (w *workbench) goToDeclarationAt(tree *projectTree, tab *buffer, position e
 		return
 	}
 	path := tab.path.Get()
-	if isHTTPRequestFile(path) || workspace.IsGraphQLFile(path) {
+	if workspace.IsGraphQLFile(path) {
 		trigger := editor.DefinitionKey
 		if fromPress {
 			trigger = editor.DefinitionPress

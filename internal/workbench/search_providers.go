@@ -20,9 +20,8 @@ import (
 )
 
 const (
-	gotoClassID      = "navigate.gotoClass"
-	gotoSymbolID     = "navigate.gotoSymbol"
-	gotoURLMappingID = "navigate.urlMapping"
+	gotoClassID  = "navigate.gotoClass"
+	gotoSymbolID = "navigate.gotoSymbol"
 )
 
 func (w *workbench) semanticSearchActions(reason func(locales.Messages) string) actionCatalog {
@@ -35,8 +34,6 @@ func (w *workbench) semanticSearchActions(reason func(locales.Messages) string) 
 			keyWhen: core.KeyAlways, reason: reason, run: func() { w.showSearch(classesScope) }},
 		{id: gotoSymbolID, label: locales.Messages.GoToSymbol, menu: locales.Messages.NavigateMenu, shortcut: symbolKey,
 			keyWhen: core.KeyAlways, reason: reason, run: func() { w.showSearch(symbolsScope) }},
-		{id: gotoURLMappingID, label: locales.Messages.GoToURLMapping, menu: locales.Messages.NavigateMenu, shortcut: "mod+shift+\\",
-			keyWhen: core.KeyAlways, reason: reason, run: func() { w.showSearch(endpointsScope) }},
 	}
 }
 
