@@ -1230,24 +1230,32 @@ func shouldRefreshProjectTreeAfterExecution(build bool, config goRunConfig) bool
 	if build {
 		return true
 	}
+	switch config.BuildTool {
+	case "maven-java", "gradle-java", "java-app", "java-test":
+		return true
+	}
 	switch config.TypeID {
-	case "maven", "gradle", "cargo-run", "cargo-test", "zig-run", "zig-test", "unreal-build", "xcode-build", "dotnet-publish":
+	case "maven", "gradle", "junit", "cargo-run", "cargo-test", "zig-run", "zig-test",
+		"unreal-build", "xcode-build", "dotnet-project", "dotnet-test", "dotnet-publish",
+		"swift-run", "swift-test":
 		return true
 	}
 	execBase := strings.ToLower(filepath.Base(strings.TrimSpace(config.Executable)))
 	switch execBase {
-	case "mvn", "mvnw", "mvnw.cmd", "mvn.cmd", "gradle", "gradlew", "gradlew.bat", "cargo", "cargo.exe":
+	case "mvn", "mvnw", "mvnw.cmd", "mvn.cmd", "gradle", "gradlew", "gradlew.bat",
+		"cargo", "cargo.exe", "zig", "zig.exe", "dotnet", "dotnet.exe":
 		return true
 	}
 	return false
 }
 
 // refreshProjectTreeAfterBuild re-reads only the project root, the build target's
-// module/working directory chain, and currently expanded directories so newly
-// generated build output folders (e.g. target/, build/, out/) appear immediately
-// without triggering a full-project Git/TODO/index rescan storm.
+// module/working directory chain, and currently expanded directories in a single
+// batched readDirsBatch pass so newly generated build output folders (e.g.
+// target/, build/, out/) appear immediately without triggering a full-project
+// Git/TODO/index rescan storm or per-directory revision churn.
 func (w *workbench) refreshProjectTreeAfterBuild(tree *projectTree, config goRunConfig) {
-	if tree == nil || w.project.Get() != tree || w.closing.Get() {
+	if tree == nil || w.disposed || w.cx.Disposed() || w.project.Get() != tree || w.closing.Get() {
 		return
 	}
 	seen := make(map[string]bool)
@@ -1301,9 +1309,7 @@ func (w *workbench) refreshProjectTreeAfterBuild(tree *projectTree, config goRun
 			dirs = append(dirs, clean)
 		}
 	}
-	for _, dir := range dirs {
-		tree.readDir(dir, dir != ".")
-	}
+	tree.readDirsBatch(dirs)
 }
 
 var (

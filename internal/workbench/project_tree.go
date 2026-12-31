@@ -446,22 +446,55 @@ type dirBatchResult struct {
 	err  error
 }
 
+func pathEqualsOrDescendant(candidate, dir string) bool {
+	cleanCandidate := filepath.ToSlash(filepath.Clean(candidate))
+	cleanDir := filepath.ToSlash(filepath.Clean(dir))
+	if cleanDir == "" || cleanDir == "." {
+		return false
+	}
+	return cleanCandidate == cleanDir || strings.HasPrefix(cleanCandidate, cleanDir+"/")
+}
+
+func (t *projectTree) pruneMissingDir(dir string) {
+	clean := filepath.Clean(dir)
+	if clean == "." || clean == "" {
+		return
+	}
+	for key := range t.dirs {
+		if pathEqualsOrDescendant(key, clean) {
+			delete(t.dirs, key)
+		}
+	}
+	t.expanded.Update(func(open []string) []string {
+		return slices.DeleteFunc(slices.Clone(open), func(id string) bool {
+			return pathEqualsOrDescendant(id, clean)
+		})
+	})
+}
+
 // applyDirBatchResults applies a batch of off-engine directory reads inside a
 // single reactive batch and increments t.revision at most once. It returns
 // whether any directory changed and whether the project root "." changed.
 func (t *projectTree) applyDirBatchResults(results []dirBatchResult) (anyChanged, rootChanged bool) {
-	if len(results) == 0 || t.w.project.Get() != t {
+	if len(results) == 0 || t.w == nil || t.w.disposed || t.w.cx.Disposed() || t.w.project.Get() != t {
 		return false, false
 	}
 	var javaPaths []string
 	var prefetchDirs []dirBatchResult
 	var firstErr error
 	var failedPaths []string
+	var missingPaths []string
+	layout := t.jvmLayout.GetUntracked()
 	for _, r := range results {
 		if t.reads[r.path] != r.id {
 			continue
 		}
 		if r.err != nil {
+			if r.path != "." && errors.Is(r.err, fs.ErrNotExist) {
+				missingPaths = append(missingPaths, r.path)
+				anyChanged = true
+				continue
+			}
 			if firstErr == nil {
 				firstErr = r.err
 			}
@@ -483,11 +516,16 @@ func (t *projectTree) applyDirBatchResults(results []dirBatchResult) (anyChanged
 			t.remote.startWatch(t, r.path)
 		}
 		prefetchDirs = append(prefetchDirs, r)
-		for _, entry := range r.dir.Entries {
-			if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".java") {
-				javaPaths = append(javaPaths, filepath.Join(r.path, entry.Name()))
+		if !t.isExcludedFolderOrInside(r.path, layout) {
+			for _, entry := range r.dir.Entries {
+				if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".java") {
+					javaPaths = append(javaPaths, filepath.Join(r.path, entry.Name()))
+				}
 			}
 		}
+	}
+	for _, missing := range missingPaths {
+		t.pruneMissingDir(missing)
 	}
 	if firstErr != nil {
 		t.w.reportFolderError(locales.OpenFailed(t.w.cx, t.w.reason(firstErr)))
@@ -529,7 +567,7 @@ func (t *projectTree) cancelDeferredUnexpandedCheck() {
 // goroutine while reserving per-path read generations up front on the UI
 // thread so any concurrent tree.read(dir) cleanly supersedes stale results.
 func (t *projectTree) readDirsBatch(dirs []string) {
-	if t == nil || len(dirs) == 0 || t.w.project.Get() != t {
+	if t == nil || len(dirs) == 0 || t.w == nil || t.w.disposed || t.w.cx.Disposed() || t.w.project.Get() != t {
 		return
 	}
 	type pendingDir struct {
@@ -550,17 +588,28 @@ func (t *projectTree) readDirsBatch(dirs []string) {
 	if len(pending) == 0 {
 		return
 	}
+	var protected map[string]bool
+	if t.remote != nil {
+		protected = t.remoteProtectedDocuments()
+	}
 	go func() {
 		results := make([]dirBatchResult, 0, len(pending))
 		for _, p := range pending {
 			if t.ctx.Err() != nil {
 				return
 			}
-			folder, err := t.root.List(p.path)
+			var err error
+			if t.remote != nil {
+				err = t.remote.loadDirectory(t.ctx, filepath.ToSlash(p.path), protected)
+			}
+			var folder *workspace.Folder
+			if err == nil {
+				folder, err = t.root.List(p.path)
+			}
 			results = append(results, dirBatchResult{path: p.path, id: p.id, dir: folder, err: err})
 		}
 		t.w.cx.Post(func() {
-			if t.ctx.Err() != nil || t.w.project.Get() != t {
+			if t.ctx.Err() != nil || t.w.disposed || t.w.cx.Disposed() || t.w.project.Get() != t {
 				return
 			}
 			t.w.cx.Batch(func() {
@@ -613,15 +662,12 @@ func (t *projectTree) readDir(path string, quietMissing bool) {
 			dir, err = t.root.List(path)
 		}
 		t.w.cx.Post(func() {
-			if t.w.project.Get() != t || t.reads[path] != id {
+			if t.w.disposed || t.w.cx.Disposed() || t.w.project.Get() != t || t.reads[path] != id {
 				return
 			}
 			if err != nil {
-				if quietMissing && errors.Is(err, fs.ErrNotExist) {
-					delete(t.dirs, path)
-					t.expanded.Update(func(open []string) []string {
-						return slices.DeleteFunc(slices.Clone(open), func(id string) bool { return filepath.Clean(id) == path })
-					})
+				if quietMissing && path != "." && errors.Is(err, fs.ErrNotExist) {
+					t.pruneMissingDir(path)
 					t.revision.Update(func(n int) int { return n + 1 })
 					return
 				}
@@ -640,14 +686,16 @@ func (t *projectTree) readDir(path string, quietMissing bool) {
 			if path == "." {
 				t.refreshJVMLayout()
 			}
-			var javaPaths []string
-			for _, entry := range dir.Entries {
-				if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".java") {
-					javaPaths = append(javaPaths, filepath.Join(path, entry.Name()))
+			if !t.isExcludedFolderOrInside(path, t.jvmLayout.GetUntracked()) {
+				var javaPaths []string
+				for _, entry := range dir.Entries {
+					if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".java") {
+						javaPaths = append(javaPaths, filepath.Join(path, entry.Name()))
+					}
 				}
-			}
-			if len(javaPaths) > 0 {
-				t.enqueueJavaClassification(javaPaths)
+				if len(javaPaths) > 0 {
+					t.enqueueJavaClassification(javaPaths)
+				}
 			}
 			if selected := t.selected.Get(); selected != "" && !filepath.IsAbs(selected) {
 				t.ref.RevealItem(selected)
