@@ -62,12 +62,15 @@ type PythonCommandSpec struct {
 	Env        []string
 }
 
-// PythonSourceLink represents a clickable Python source file and 1-based line reference.
+// PythonSourceLink represents a clickable source reference inside console output,
+// either a file:line location or a JVM class/stack-frame reference.
 type PythonSourceLink struct {
-	Path  string
-	Line  int
-	Start int
-	End   int
+	Path       string
+	Line       int
+	Start      int
+	End        int
+	ClassName  string // Optional JVM fully-qualified class name (e.g. "com.example.Foo" or "com.example.Foo$Bar")
+	MethodName string // Optional JVM method name (e.g. "bar", "<init>")
 }
 
 // PythonRunnableKind classifies a runnable entry discovered in a Python source file.

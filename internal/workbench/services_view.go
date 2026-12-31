@@ -2089,8 +2089,8 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 			}
 		}
 
-		bind.console.onSourceLink = func(link workspace.PythonSourceLink) {
-			w.openPythonSourceLink(tree, bind.workDir, link)
+		bind.console.onSourceLink = func(link workspace.ConsoleSourceLink) {
+			w.openConsoleSourceLink(tree, bind.workDir, link)
 		}
 		findField := new(core.Ref)
 		cx.Effect(func() {
@@ -2272,8 +2272,8 @@ func (w *workbench) closeServiceThreadDumpTab(tree *projectTree, configID, dumpI
 
 func (w *workbench) serviceThreadDumpView(cx *core.Scope, tree *projectTree, workDir string, dump *serviceThreadDump, consoleNav *core.Signal[consoleLinkNav]) core.Node {
 	tr := locales.For(cx)
-	dump.console.onSourceLink = func(link workspace.PythonSourceLink) {
-		w.openPythonSourceLink(tree, workDir, link)
+	dump.console.onSourceLink = func(link workspace.ConsoleSourceLink) {
+		w.openConsoleSourceLink(tree, workDir, link)
 	}
 	findField := new(core.Ref)
 	cx.Effect(func() {

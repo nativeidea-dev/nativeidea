@@ -669,6 +669,9 @@ func (w *workbench) tomcatConfiguredServicesView(cx *core.Scope, tree *projectTr
 		rt := svc.tomcatRuntime(w.cx, binding.tomcatID)
 		switch binding.tab {
 		case tomcatDetailTabServer:
+			rt.console.onSourceLink = func(link workspace.ConsoleSourceLink) {
+				w.openConsoleSourceLink(tree, "", link)
+			}
 			findField := new(core.Ref)
 			cx.Effect(func() {
 				if w.pane.Get() == servicesPaneID && w.openDialog.Get() == "" && tree.docks.visible(servicesPaneID) {

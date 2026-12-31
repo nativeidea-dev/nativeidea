@@ -96,7 +96,7 @@ func TestServicesAddAndRemoveRunConfigType(t *testing.T) {
 
 func TestServicesSpringBootRoutingConsoleToolbarDashboardAndThreadDump(t *testing.T) {
 	root := t.TempDir()
-	writeSearchFixture(t, root, "src/main/java/DemoController.java", "package com.example;\npublic class DemoController {\n    public String ok() { return \"ok\"; }\n}\n")
+	writeSearchFixture(t, root, "src/main/java/com/example/DemoController.java", "package com.example;\npublic class DemoController {\n    public String ok() { return \"ok\"; }\n}\n")
 
 	// Start a loopback fake Actuator server so Thread Dump can be verified end-to-end.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +107,7 @@ func TestServicesSpringBootRoutingConsoleToolbarDashboardAndThreadDump(t *testin
 					"threadName": "main",
 					"threadId": 1,
 					"threadState": "RUNNABLE",
-					"stackTrace": [{"className": "com.example.DemoController", "methodName": "ok", "fileName": "src/main/java/DemoController.java", "lineNumber": 3}]
+					"stackTrace": [{"className": "com.example.DemoController", "methodName": "ok", "fileName": "DemoController.java", "lineNumber": 3}]
 				}]
 			}`))
 			return
@@ -146,7 +146,7 @@ func TestServicesSpringBootRoutingConsoleToolbarDashboardAndThreadDump(t *testin
 				Output: "Starting DemoApplication using Java 21 with PID 42424\n" +
 					"Tomcat started on port " + port + " (http) with context path ''\n" +
 					"java.lang.IllegalStateException: boom\n" +
-					"\tat com.example.DemoController.ok(src/main/java/DemoController.java:3)\n",
+					"\tat com.example.DemoController.ok(DemoController.java:3)\n",
 			})
 			select {
 			case <-ctx.Done():

@@ -239,7 +239,7 @@ func (w *workbench) buildResults(cx *core.Scope, tree *projectTree, session *goE
 				if strings.HasPrefix(id, "error:") {
 					return w.buildMessageView(cx, data.Get().locations[id], func() { open(id) })
 				}
-				return w.buildConsole(cx, session)
+				return w.buildConsole(cx, tree, session)
 			})}},
 		}}
 }
@@ -364,8 +364,11 @@ func (w *workbench) buildMessageView(cx *core.Scope, msg workspace.GoBuildMessag
 	}}
 }
 
-func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node {
+func (w *workbench) buildConsole(cx *core.Scope, tree *projectTree, session *goExecution) core.Node {
 	tr := locales.For(cx)
+	session.onSourceLink = func(link workspace.ConsoleSourceLink) {
+		w.openConsoleSourceLink(tree, session.config.WorkingDirectory, link)
+	}
 	scroll := new(core.Ref)
 	hscroll := new(core.Ref)
 	viewportWidth := core.NewSignal(cx, core.Points(0))
@@ -471,7 +474,7 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 					if idx < 0 || idx >= len(current) {
 						return nil
 					}
-					return w.consoleLineSpans(cx, current[idx], nil, -1, session.preferences.Get().LogColors, nil)
+					return w.consoleLineSpans(cx, current[idx], nil, -1, session.preferences.Get().LogColors, session.onSourceLink)
 				},
 				Style: core.Style{Padding: core.Edges{Left: 12, Right: 12}},
 				StyleFunc: func() core.Style {

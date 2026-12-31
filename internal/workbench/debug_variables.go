@@ -522,8 +522,8 @@ func (w *workbench) debugConsoleView(cx *core.Scope, tree *projectTree, s *goDeb
 			}},
 			debugExpressionField(cx, input, submit),
 		}}
-	s.onSourceLink = func(link workspace.PythonSourceLink) {
-		w.openPythonSourceLink(tree, s.config.WorkingDirectory, link)
+	s.onSourceLink = func(link workspace.ConsoleSourceLink) {
+		w.openConsoleSourceLink(tree, s.config.WorkingDirectory, link)
 	}
 	return core.View{Style: fill.Merge(core.Style{Direction: core.Row}), Children: []core.Node{
 		tools,

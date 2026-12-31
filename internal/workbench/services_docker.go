@@ -762,6 +762,9 @@ func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.N
 		}
 	})
 
+	svc.dockerLogConsole.onSourceLink = func(link workspace.ConsoleSourceLink) {
+		w.openConsoleSourceLink(tree, "", link)
+	}
 	return core.View{
 		TestID: "services.docker.panel",
 		Style:  fill,
@@ -991,6 +994,9 @@ func (w *workbench) servicesDockerContainerView(cx *core.Scope, tree *projectTre
 		case dockerDetailTabStats:
 			return w.dockerStatsTabView(cx, tree, st, isRunning)
 		default:
+			st.console.onSourceLink = func(link workspace.ConsoleSourceLink) {
+				w.openConsoleSourceLink(tree, "", link)
+			}
 			findField := new(core.Ref)
 			cx.Effect(func() {
 				if w.pane.Get() == servicesPaneID && w.openDialog.Get() == "" && tree.docks.visible(servicesPaneID) {

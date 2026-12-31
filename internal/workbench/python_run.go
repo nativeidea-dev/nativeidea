@@ -603,16 +603,26 @@ func resolvePythonProjectFile(rootPath, workingDir, candidate string) (string, b
 	if err != nil {
 		realRoot = filepath.Clean(rootPath)
 	}
+	isExistingFile := func(rel string) bool {
+		info, statErr := os.Stat(filepath.Join(rootPath, filepath.FromSlash(rel)))
+		return statErr == nil && !info.IsDir()
+	}
 	tryRel := func(absPath string) (string, bool) {
 		clean := filepath.Clean(absPath)
 		if resolved, rErr := filepath.EvalSymlinks(clean); rErr == nil {
 			clean = resolved
 		}
 		if rel, rErr := filepath.Rel(realRoot, clean); rErr == nil && filepath.IsLocal(rel) {
-			return filepath.ToSlash(rel), true
+			slash := filepath.ToSlash(rel)
+			if isExistingFile(slash) {
+				return slash, true
+			}
 		}
 		if rel, rErr := filepath.Rel(filepath.Clean(rootPath), filepath.Clean(absPath)); rErr == nil && filepath.IsLocal(rel) {
-			return filepath.ToSlash(rel), true
+			slash := filepath.ToSlash(rel)
+			if isExistingFile(slash) {
+				return slash, true
+			}
 		}
 		return "", false
 	}
@@ -622,9 +632,7 @@ func resolvePythonProjectFile(rootPath, workingDir, candidate string) (string, b
 	}
 	if workingDir != "" && workingDir != "." {
 		if rel, ok := tryRel(filepath.Join(rootPath, workingDir, candidate)); ok {
-			if _, statErr := os.Stat(filepath.Join(rootPath, filepath.FromSlash(rel))); statErr == nil {
-				return rel, true
-			}
+			return rel, true
 		}
 	}
 	if rel, ok := tryRel(filepath.Join(rootPath, candidate)); ok {
@@ -634,26 +642,7 @@ func resolvePythonProjectFile(rootPath, workingDir, candidate string) (string, b
 }
 
 func (w *workbench) openPythonSourceLink(tree *projectTree, workingDir string, link workspace.PythonSourceLink) {
-	if tree == nil || link.Path == "" {
-		return
-	}
-	root := tree.root
-	cx := w.cx
-	go func() {
-		rel, ok := resolvePythonProjectFile(root.Path, workingDir, link.Path)
-		if !ok {
-			return
-		}
-		if _, err := root.OpenDocument(rel); err != nil {
-			return
-		}
-		cx.Post(func() {
-			if w.project.Get() == tree {
-				at := editor.Position{Line: max(0, link.Line-1)}
-				w.openEditor(root, rel, editorOpening{position: &at})
-			}
-		})
-	}()
+	w.openConsoleSourceLink(tree, workingDir, link)
 }
 
 func (w *workbench) openPythonTestDefinition(tree *projectTree, workingDir string, item *goTestResult) {

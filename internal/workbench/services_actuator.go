@@ -462,7 +462,22 @@ func isSafeJavaFQCN(fqcn string) bool {
 }
 
 func resolveJavaClassSourceFile(ctx context.Context, rootPath, moduleDir, fqcn, methodName string) (string, int) {
-	if strings.TrimSpace(rootPath) == "" || !isSafeJavaFQCN(fqcn) {
+	return resolveJavaClassSourceFileWithHint(ctx, rootPath, moduleDir, fqcn, methodName, "")
+}
+
+func isSafeSingleFileName(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") || strings.Contains(name, "..") {
+		return false
+	}
+	return true
+}
+
+func resolveJavaClassSourceFileWithHint(ctx context.Context, rootPath, moduleDir, fqcn, methodName, fileHint string) (string, int) {
+	cleanClass := strings.TrimSpace(fqcn)
+	if dollar := strings.IndexByte(cleanClass, '$'); dollar >= 0 {
+		cleanClass = cleanClass[:dollar]
+	}
+	if strings.TrimSpace(rootPath) == "" || !isSafeJavaFQCN(cleanClass) {
 		return "", 0
 	}
 	cleanRoot := filepath.Clean(rootPath)
@@ -472,10 +487,27 @@ func resolveJavaClassSourceFile(ctx context.Context, rootPath, moduleDir, fqcn, 
 	}
 	defer osRoot.Close()
 
-	relBase := strings.ReplaceAll(fqcn, ".", "/")
-	simpleName := fqcn
-	if idx := strings.LastIndexByte(fqcn, '.'); idx >= 0 {
-		simpleName = fqcn[idx+1:]
+	relBase := strings.ReplaceAll(cleanClass, ".", "/")
+	pkgName := ""
+	pkgSlash := ""
+	simpleName := cleanClass
+	if idx := strings.LastIndexByte(cleanClass, '.'); idx >= 0 {
+		pkgName = cleanClass[:idx]
+		pkgSlash = strings.ReplaceAll(pkgName, ".", "/")
+		simpleName = cleanClass[idx+1:]
+	}
+
+	hintBase := strings.TrimSpace(fileHint)
+	if !isSafeSingleFileName(hintBase) {
+		hintBase = ""
+	}
+	pkgHintRel := ""
+	if hintBase != "" {
+		if pkgSlash != "" {
+			pkgHintRel = pkgSlash + "/" + hintBase
+		} else {
+			pkgHintRel = hintBase
+		}
 	}
 
 	var relRoots []string
@@ -490,29 +522,74 @@ func resolveJavaClassSourceFile(ctx context.Context, rootPath, moduleDir, fqcn, 
 			relRoots = append(relRoots,
 				relModSlash+"/src/main/java",
 				relModSlash+"/src/main/kotlin",
+				relModSlash+"/src/test/java",
+				relModSlash+"/src/test/kotlin",
 			)
 		}
 	}
-	relRoots = append(relRoots, "src/main/java", "src/main/kotlin")
+	relRoots = append(relRoots,
+		"src/main/java",
+		"src/main/kotlin",
+		"src/test/java",
+		"src/test/kotlin",
+	)
+
+	isRegularInRoot := func(rel string) bool {
+		if rel == "" {
+			return false
+		}
+		info, sErr := osRoot.Lstat(rel)
+		return sErr == nil && !info.IsDir() && info.Mode()&os.ModeSymlink == 0
+	}
 
 	var foundRel string
-	for _, sr := range relRoots {
-		for _, ext := range []string{".java", ".kt"} {
-			candRel := sr + "/" + relBase + ext
-			if info, sErr := osRoot.Lstat(candRel); sErr == nil && !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+	// 1. Prefer package + explicit source filename hint (handles Kotlin MainKt -> Main.kt and non-public top-level classes).
+	if pkgHintRel != "" {
+		for _, sr := range relRoots {
+			candRel := sr + "/" + pkgHintRel
+			if isRegularInRoot(candRel) {
 				foundRel = candRel
 				break
 			}
 		}
-		if foundRel != "" {
-			break
+		if foundRel == "" && isRegularInRoot(pkgHintRel) {
+			foundRel = pkgHintRel
 		}
 	}
 
+	// 2. Try standard FQCN path across main and test Java/Kotlin source roots.
 	if foundRel == "" {
-		// Bounded fallback walk via osRoot.FS() so symlinks cannot escape projectRoot.
+		for _, sr := range relRoots {
+			for _, ext := range []string{".java", ".kt"} {
+				candRel := sr + "/" + relBase + ext
+				if isRegularInRoot(candRel) {
+					foundRel = candRel
+					break
+				}
+			}
+			if foundRel != "" {
+				break
+			}
+		}
+	}
+	if foundRel == "" {
+		for _, ext := range []string{".java", ".kt"} {
+			if isRegularInRoot(relBase + ext) {
+				foundRel = relBase + ext
+				break
+			}
+		}
+	}
+
+	// 3. Bounded fallback walk via osRoot.FS() so symlinks cannot escape projectRoot.
+	//    Prefer exact package-path suffix matches (multi-module projects); accept basename-only
+	//    matches only when the file's package declaration matches pkgName (or default package).
+	if foundRel == "" {
 		javaTarget := simpleName + ".java"
 		ktTarget := simpleName + ".kt"
+		javaSuffix := relBase + ".java"
+		ktSuffix := relBase + ".kt"
+		var fallbackRel string
 		visited := 0
 		_ = fs.WalkDir(osRoot.FS(), ".", func(p string, d fs.DirEntry, wErr error) error {
 			if wErr != nil || ctx.Err() != nil {
@@ -535,19 +612,49 @@ func resolveJavaClassSourceFile(ctx context.Context, rootPath, moduleDir, fqcn, 
 				}
 				return nil
 			}
-			name := d.Name()
-			if name == javaTarget || name == ktTarget {
+			if pkgHintRel != "" && (p == pkgHintRel || strings.HasSuffix(p, "/"+pkgHintRel)) {
 				foundRel = p
 				return fs.SkipAll
 			}
+			if p == javaSuffix || strings.HasSuffix(p, "/"+javaSuffix) || p == ktSuffix || strings.HasSuffix(p, "/"+ktSuffix) {
+				foundRel = p
+				return fs.SkipAll
+			}
+			if fallbackRel == "" {
+				name := d.Name()
+				if (hintBase != "" && name == hintBase) || name == javaTarget || name == ktTarget {
+					if pkgName == "" || fileMatchesJavaPackage(osRoot, p, pkgName) {
+						fallbackRel = p
+					}
+				}
+			}
 			return nil
 		})
+		if foundRel == "" {
+			foundRel = fallbackRel
+		}
 	}
 	if foundRel == "" {
 		return "", 0
 	}
 	line := findMethodOrClassLineInRoot(osRoot, foundRel, simpleName, methodName)
 	return foundRel, line
+}
+
+var reJavaPackageDecl = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z_$][A-Za-z0-9_$.]*)\s*;?`)
+
+func fileMatchesJavaPackage(osRoot *os.Root, relPath, wantPkg string) bool {
+	f, err := osRoot.Open(relPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return false
+	}
+	m := reJavaPackageDecl.FindSubmatch(raw)
+	return len(m) >= 2 && string(m[1]) == wantPkg
 }
 
 func findMethodOrClassLineInRoot(osRoot *os.Root, relPath, simpleClass, methodName string) int {
@@ -560,9 +667,14 @@ func findMethodOrClassLineInRoot(osRoot *os.Root, relPath, simpleClass, methodNa
 	if err != nil {
 		return 0
 	}
-	lines := strings.Split(string(raw), "\n")
-	if strings.TrimSpace(methodName) != "" {
-		reMethod := regexp.MustCompile(`\b` + regexp.QuoteMeta(strings.TrimSpace(methodName)) + `\s*\(`)
+	return findMethodOrClassLineInSource(string(raw), simpleClass, methodName)
+}
+
+func findMethodOrClassLineInSource(content, simpleClass, methodName string) int {
+	lines := strings.Split(content, "\n")
+	trimmedMethod := strings.TrimSpace(methodName)
+	if trimmedMethod != "" && trimmedMethod != "<init>" && trimmedMethod != "<clinit>" {
+		reMethod := regexp.MustCompile(`\b` + regexp.QuoteMeta(trimmedMethod) + `\s*\(`)
 		for i, l := range lines {
 			trimmed := strings.TrimSpace(l)
 			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "import ") {
@@ -573,10 +685,12 @@ func findMethodOrClassLineInRoot(osRoot *os.Root, relPath, simpleClass, methodNa
 			}
 		}
 	}
-	reClass := regexp.MustCompile(`\b(?:class|interface|record|enum)\s+` + regexp.QuoteMeta(simpleClass) + `\b`)
-	for i, l := range lines {
-		if reClass.MatchString(l) {
-			return i
+	if strings.TrimSpace(simpleClass) != "" {
+		reClass := regexp.MustCompile(`\b(?:class|interface|record|enum|object)\s+` + regexp.QuoteMeta(simpleClass) + `\b`)
+		for i, l := range lines {
+			if reClass.MatchString(l) {
+				return i
+			}
 		}
 	}
 	return 0
