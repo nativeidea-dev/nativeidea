@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"maps"
 	"os"
@@ -38,6 +39,9 @@ type projectTree struct {
 	dirs               map[string]*workspace.Folder
 	compactAliases     map[string]string
 	reads              map[string]uint64
+	nextReadSeq        uint64
+	prunedSeq          map[string]uint64
+	subtreeCommitSeq   map[string]uint64
 	revision           *core.Signal[int]
 	selected           *core.Signal[string]
 	deploymentTargets  *core.Signal[[]string]
@@ -341,7 +345,9 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		scopeView:        newProjectScopeView(w.cx),
 		scratchFiles:     core.NewSignalFunc(w.cx, []base.TreeItem(nil), nil),
 		dirs:             map[string]*workspace.Folder{".": root}, reads: make(map[string]uint64),
-		revision: core.NewSignal(w.cx, 0), selected: core.NewSignal(w.cx, ""),
+		prunedSeq:        make(map[string]uint64),
+		subtreeCommitSeq: make(map[string]uint64),
+		revision:         core.NewSignal(w.cx, 0), selected: core.NewSignal(w.cx, ""),
 		deploymentTargets: core.NewSignalFunc(w.cx, []string(nil), deploymentTargetSelectionEqual),
 		expanded:          core.NewSignalFunc(w.cx, []string{"."}, slices.Equal[[]string]), ctx: ctx, cancel: cancel,
 		navigation: core.NewSignalFunc(w.cx, navigationHistory{}, nil), find: newFindDock(w.cx), usages: newFindDock(w.cx),
@@ -438,53 +444,253 @@ func isLocalProjectDirPath(t *projectTree, name string) (string, bool) {
 	return clean, true
 }
 
+const maxCompactPrefetchDepth = 16
+
 type dirBatchResult struct {
-	path string
-	id   uint64
-	dir  *workspace.Folder
-	err  error
+	path       string
+	id         uint64
+	dir        *workspace.Folder
+	err        error
+	prefetched bool
+}
+
+func (t *projectTree) nextBatchReadSeq() uint64 {
+	t.nextReadSeq++
+	return t.nextReadSeq
+}
+
+func (t *projectTree) nextDirReadSeq(path string) uint64 {
+	seq := t.nextBatchReadSeq()
+	t.reads[path] = seq
+	return seq
+}
+
+func (t *projectTree) minSeqForPath(path string) uint64 {
+	if len(t.prunedSeq) == 0 {
+		return 0
+	}
+	clean := filepath.ToSlash(filepath.Clean(path))
+	if clean == "" || clean == "." {
+		return 0
+	}
+	var maxSeq uint64
+	for cur := clean; cur != "" && cur != "."; {
+		if seq := t.prunedSeq[cur]; seq > maxSeq {
+			maxSeq = seq
+		}
+		slash := strings.LastIndexByte(cur, '/')
+		if slash <= 0 {
+			break
+		}
+		cur = cur[:slash]
+	}
+	return maxSeq
+}
+
+func (t *projectTree) isStaleDirRead(path string, seq uint64) bool {
+	if t.reads[path] != seq {
+		return true
+	}
+	if minSeq := t.minSeqForPath(path); minSeq > 0 && seq <= minSeq {
+		return true
+	}
+	return false
+}
+
+func (t *projectTree) isStalePrefetchDirRead(path string, seq uint64) bool {
+	if existing := t.reads[path]; existing > seq {
+		return true
+	}
+	if minSeq := t.minSeqForPath(path); minSeq > 0 && seq <= minSeq {
+		return true
+	}
+	return false
+}
+
+func (t *projectTree) recordSubtreeCommit(dir string, seq uint64) {
+	if seq == 0 {
+		return
+	}
+	if t.subtreeCommitSeq == nil {
+		t.subtreeCommitSeq = make(map[string]uint64)
+	}
+	clean := filepath.ToSlash(filepath.Clean(dir))
+	if clean == "" {
+		return
+	}
+	for cur := clean; ; {
+		if seq > t.subtreeCommitSeq[cur] {
+			t.subtreeCommitSeq[cur] = seq
+		}
+		if cur == "." {
+			break
+		}
+		slash := strings.LastIndexByte(cur, '/')
+		if slash <= 0 {
+			cur = "."
+		} else {
+			cur = cur[:slash]
+		}
+	}
+}
+
+func (t *projectTree) hasNewerDescendantCommit(dir string, seq uint64) bool {
+	if seq == 0 || len(t.subtreeCommitSeq) == 0 {
+		return false
+	}
+	clean := filepath.ToSlash(filepath.Clean(dir))
+	if clean == "" {
+		return false
+	}
+	return t.subtreeCommitSeq[clean] > seq
+}
+
+func pathEqualsOrDescendant(candidate, dir string) bool {
+	cleanCandidate := filepath.ToSlash(filepath.Clean(candidate))
+	cleanDir := filepath.ToSlash(filepath.Clean(dir))
+	if cleanDir == "" || cleanDir == "." {
+		return false
+	}
+	return cleanCandidate == cleanDir || strings.HasPrefix(cleanCandidate, cleanDir+"/")
+}
+
+func (t *projectTree) pruneMissingDir(dir string, atSeq uint64) bool {
+	clean := filepath.Clean(dir)
+	if clean == "." || clean == "" {
+		return false
+	}
+	pruneSeq := atSeq
+	if pruneSeq == 0 {
+		pruneSeq = t.nextBatchReadSeq()
+	}
+	if t.prunedSeq == nil {
+		t.prunedSeq = make(map[string]uint64)
+	}
+	slashClean := filepath.ToSlash(clean)
+	for key, existing := range t.prunedSeq {
+		if existing <= pruneSeq && pathEqualsOrDescendant(key, slashClean) {
+			delete(t.prunedSeq, key)
+		}
+	}
+	if pruneSeq > t.prunedSeq[slashClean] {
+		t.prunedSeq[slashClean] = pruneSeq
+	}
+	pruned := false
+	for key := range t.dirs {
+		if pathEqualsOrDescendant(key, clean) {
+			delete(t.dirs, key)
+			pruned = true
+		}
+	}
+	t.expanded.Update(func(open []string) []string {
+		next := slices.DeleteFunc(slices.Clone(open), func(id string) bool {
+			return pathEqualsOrDescendant(id, clean)
+		})
+		if len(next) != len(open) {
+			pruned = true
+		}
+		return next
+	})
+	return pruned
 }
 
 // applyDirBatchResults applies a batch of off-engine directory reads inside a
 // single reactive batch and increments t.revision at most once. It returns
 // whether any directory changed and whether the project root "." changed.
 func (t *projectTree) applyDirBatchResults(results []dirBatchResult) (anyChanged, rootChanged bool) {
-	if len(results) == 0 || t.w.project.Get() != t {
+	if len(results) == 0 || t.w == nil || t.w.disposed || t.w.cx.Disposed() || t.w.project.Get() != t {
 		return false, false
 	}
 	var javaPaths []string
-	var prefetchDirs []dirBatchResult
 	var firstErr error
 	var failedPaths []string
+	var refreshStaleParents []string
+	layout := t.jvmLayout.GetUntracked()
+
+	// Pass 1: prune missing directories first so their subtree watermarks in
+	// t.prunedSeq immediately invalidate any sibling descendant reads from the
+	// same or earlier batches before updating t.dirs or starting watches.
 	for _, r := range results {
-		if t.reads[r.path] != r.id {
+		if r.prefetched || t.isStaleDirRead(r.path, r.id) {
 			continue
 		}
-		if r.err != nil {
-			if firstErr == nil {
-				firstErr = r.err
+		if r.err != nil && r.path != "." && errors.Is(r.err, fs.ErrNotExist) {
+			if t.hasNewerDescendantCommit(r.path, r.id) {
+				if !slices.Contains(refreshStaleParents, r.path) {
+					refreshStaleParents = append(refreshStaleParents, r.path)
+				}
+				continue
 			}
-			failedPaths = append(failedPaths, r.path)
-			anyChanged = true
-			continue
+			if t.pruneMissingDir(r.path, r.id) {
+				anyChanged = true
+			}
 		}
-		prev := t.dirs[r.path]
-		if prev != nil && sameDirEntries(prev.Entries, r.dir.Entries) {
+	}
+
+	// Pass 2: apply remaining directory reads and errors.
+	for _, r := range results {
+		if r.prefetched {
+			if t.isStalePrefetchDirRead(r.path, r.id) || r.err != nil || r.dir == nil {
+				continue
+			}
+			prev := t.dirs[r.path]
+			if prev != nil && sameDirEntries(prev.Entries, r.dir.Entries) {
+				t.dirs[r.path] = r.dir
+				t.recordSubtreeCommit(r.path, r.id)
+				continue
+			}
+			if t.hasNewerDescendantCommit(r.path, r.id) {
+				if !slices.Contains(refreshStaleParents, r.path) {
+					refreshStaleParents = append(refreshStaleParents, r.path)
+				}
+				continue
+			}
 			t.dirs[r.path] = r.dir
-			continue
-		}
-		t.dirs[r.path] = r.dir
-		anyChanged = true
-		if r.path == "." {
-			rootChanged = true
+			t.reads[r.path] = r.id
+			t.recordSubtreeCommit(r.path, r.id)
+			anyChanged = true
+		} else {
+			if t.isStaleDirRead(r.path, r.id) {
+				continue
+			}
+			if r.err != nil {
+				if r.path != "." && errors.Is(r.err, fs.ErrNotExist) {
+					continue
+				}
+				if firstErr == nil {
+					firstErr = r.err
+				}
+				failedPaths = append(failedPaths, r.path)
+				anyChanged = true
+				continue
+			}
+			prev := t.dirs[r.path]
+			if prev != nil && sameDirEntries(prev.Entries, r.dir.Entries) {
+				t.dirs[r.path] = r.dir
+				t.recordSubtreeCommit(r.path, r.id)
+				continue
+			}
+			if t.hasNewerDescendantCommit(r.path, r.id) {
+				if !slices.Contains(refreshStaleParents, r.path) {
+					refreshStaleParents = append(refreshStaleParents, r.path)
+				}
+				continue
+			}
+			t.dirs[r.path] = r.dir
+			t.recordSubtreeCommit(r.path, r.id)
+			anyChanged = true
+			if r.path == "." {
+				rootChanged = true
+			}
 		}
 		if t.remote != nil {
 			t.remote.startWatch(t, r.path)
 		}
-		prefetchDirs = append(prefetchDirs, r)
-		for _, entry := range r.dir.Entries {
-			if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".java") {
-				javaPaths = append(javaPaths, filepath.Join(r.path, entry.Name()))
+		if !t.isExcludedFolderOrInside(r.path, layout) {
+			for _, entry := range r.dir.Entries {
+				if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".java") {
+					javaPaths = append(javaPaths, filepath.Join(r.path, entry.Name()))
+				}
 			}
 		}
 	}
@@ -496,13 +702,13 @@ func (t *projectTree) applyDirBatchResults(results []dirBatchResult) (anyChanged
 			})
 		})
 	}
+	if len(refreshStaleParents) > 0 {
+		t.readDirsBatch(refreshStaleParents)
+	}
 	if !anyChanged {
 		return false, false
 	}
 	t.revision.Update(func(n int) int { return n + 1 })
-	for _, r := range prefetchDirs {
-		t.prefetchCompactChild(r.path, r.dir)
-	}
 	if rootChanged {
 		t.refreshJVMLayout()
 	}
@@ -524,11 +730,63 @@ func (t *projectTree) cancelDeferredUnexpandedCheck() {
 	}
 }
 
+func (t *projectTree) snapshotCachedDirKeys() map[string]bool {
+	cached := make(map[string]bool, len(t.dirs))
+	for key := range t.dirs {
+		cached[key] = true
+	}
+	return cached
+}
+
+// readCompactChildrenInBatch chases uncached single-directory compact chains
+// inside the same off-engine batch pass so post-build/sync updates never fan
+// out into per-directory t.read goroutines and redundant revision bumps.
+func (t *projectTree) readCompactChildrenInBatch(
+	startPath string,
+	startDir *workspace.Folder,
+	batchSeq uint64,
+	remoteSeq uint64,
+	layout workspace.JVMProjectLayout,
+	protected map[string]bool,
+	cachedDirs map[string]bool,
+	listed map[string]bool,
+) []dirBatchResult {
+	var extra []dirBatchResult
+	curPath := startPath
+	curDir := startDir
+	for depth := 0; depth < maxCompactPrefetchDepth; depth++ {
+		if t.ctx.Err() != nil {
+			return extra
+		}
+		child := t.compactChildDir(curPath, curDir, layout)
+		if child == "" || cachedDirs[child] || listed[child] {
+			break
+		}
+		listed[child] = true
+		var err error
+		if t.remote != nil {
+			err = t.remote.loadDirectoryWithSeq(t.ctx, filepath.ToSlash(child), protected, remoteSeq)
+		}
+		var folder *workspace.Folder
+		if err == nil {
+			folder, err = t.root.List(child)
+		}
+		if err != nil {
+			break
+		}
+		extra = append(extra, dirBatchResult{path: child, id: batchSeq, dir: folder, prefetched: true})
+		curPath = child
+		curDir = folder
+	}
+	return extra
+}
+
 // readDirsBatch reloads a set of local project directories off the engine
-// goroutine while reserving per-path read generations up front on the UI
-// thread so any concurrent tree.read(dir) cleanly supersedes stale results.
+// goroutine while reserving a monotonic batch read sequence up front on the UI
+// thread so any concurrent tree.read(dir) or subtree prune cleanly supersedes
+// stale results.
 func (t *projectTree) readDirsBatch(dirs []string) {
-	if t == nil || len(dirs) == 0 || t.w.project.Get() != t {
+	if t == nil || len(dirs) == 0 || t.w == nil || t.w.disposed || t.w.cx.Disposed() || t.w.project.Get() != t {
 		return
 	}
 	type pendingDir struct {
@@ -537,29 +795,62 @@ func (t *projectTree) readDirsBatch(dirs []string) {
 	}
 	pending := make([]pendingDir, 0, len(dirs))
 	seen := make(map[string]bool, len(dirs))
+	var batchSeq uint64
 	for _, dir := range dirs {
 		clean, ok := isLocalProjectDirPath(t, dir)
 		if !ok || seen[clean] {
 			continue
 		}
 		seen[clean] = true
-		t.reads[clean]++
-		pending = append(pending, pendingDir{path: clean, id: t.reads[clean]})
+		if batchSeq == 0 {
+			batchSeq = t.nextBatchReadSeq()
+		}
+		t.reads[clean] = batchSeq
+		pending = append(pending, pendingDir{path: clean, id: batchSeq})
 	}
 	if len(pending) == 0 {
 		return
 	}
+	compactFolders := t.w.projectCompactFolders.Get()
+	layout := t.jvmLayout.GetUntracked()
+	var cachedDirs map[string]bool
+	if compactFolders {
+		cachedDirs = t.snapshotCachedDirKeys()
+	}
+	var protected map[string]bool
+	var remoteSeq uint64
+	if t.remote != nil {
+		protected = t.remoteProtectedDocuments()
+		remoteSeq = t.remote.nextSyncSeq()
+	}
 	go func() {
 		results := make([]dirBatchResult, 0, len(pending))
+		listed := make(map[string]bool, len(pending))
+		for _, p := range pending {
+			listed[p.path] = true
+		}
 		for _, p := range pending {
 			if t.ctx.Err() != nil {
 				return
 			}
-			folder, err := t.root.List(p.path)
+			var err error
+			if t.remote != nil {
+				err = t.remote.loadDirectoryWithSeq(t.ctx, filepath.ToSlash(p.path), protected, remoteSeq)
+				if errors.Is(err, errStaleRemoteParentSync) {
+					continue
+				}
+			}
+			var folder *workspace.Folder
+			if err == nil {
+				folder, err = t.root.List(p.path)
+			}
 			results = append(results, dirBatchResult{path: p.path, id: p.id, dir: folder, err: err})
+			if err == nil && compactFolders {
+				results = append(results, t.readCompactChildrenInBatch(p.path, folder, batchSeq, remoteSeq, layout, protected, cachedDirs, listed)...)
+			}
 		}
 		t.w.cx.Post(func() {
-			if t.ctx.Err() != nil || t.w.project.Get() != t {
+			if t.ctx.Err() != nil || t.w.disposed || t.w.cx.Disposed() || t.w.project.Get() != t {
 				return
 			}
 			t.w.cx.Batch(func() {
@@ -572,6 +863,10 @@ func (t *projectTree) readDirsBatch(dirs []string) {
 // A directory read belongs to this project and path. Expanding another branch
 // can run concurrently. A later read of the same path wins.
 func (t *projectTree) read(path string) {
+	t.readDir(path, false)
+}
+
+func (t *projectTree) readDir(path string, quietMissing bool) {
 	if path == externalLibrariesRootID {
 		t.readGoSDKVersion()
 		return
@@ -593,32 +888,55 @@ func (t *projectTree) read(path string) {
 	}
 	path = filepath.Clean(path)
 	protected := t.remoteProtectedDocuments()
-	t.reads[path]++
-	id := t.reads[path]
+	id := t.nextDirReadSeq(path)
+	var remoteSeq uint64
+	if t.remote != nil {
+		remoteSeq = t.remote.nextSyncSeq()
+	}
 	go func() {
 		if t.ctx.Err() != nil {
 			return
 		}
 		var err error
 		if t.remote != nil {
-			err = t.remote.loadDirectory(t.ctx, filepath.ToSlash(path), protected)
+			err = t.remote.loadDirectoryWithSeq(t.ctx, filepath.ToSlash(path), protected, remoteSeq)
+			if errors.Is(err, errStaleRemoteParentSync) {
+				return
+			}
 		}
 		var dir *workspace.Folder
 		if err == nil {
 			dir, err = t.root.List(path)
 		}
 		t.w.cx.Post(func() {
-			if t.w.project.Get() != t || t.reads[path] != id {
+			if t.w.disposed || t.w.cx.Disposed() || t.w.project.Get() != t || t.isStaleDirRead(path, id) {
 				return
 			}
 			if err != nil {
+				if quietMissing && path != "." && errors.Is(err, fs.ErrNotExist) {
+					if t.hasNewerDescendantCommit(path, id) {
+						t.readDirsBatch([]string{path})
+						return
+					}
+					if t.pruneMissingDir(path, id) {
+						t.revision.Update(func(n int) int { return n + 1 })
+					}
+					return
+				}
 				t.w.reportFolderError(locales.OpenFailed(t.w.cx, t.w.reason(err)))
 				t.expanded.Update(func(open []string) []string {
 					return slices.DeleteFunc(slices.Clone(open), func(id string) bool { return filepath.Clean(id) == path })
 				})
 				return
 			}
+			if prev := t.dirs[path]; prev == nil || !sameDirEntries(prev.Entries, dir.Entries) {
+				if t.hasNewerDescendantCommit(path, id) {
+					t.readDirsBatch([]string{path})
+					return
+				}
+			}
 			t.dirs[path] = dir
+			t.recordSubtreeCommit(path, id)
 			t.revision.Update(func(n int) int { return n + 1 })
 			if t.remote != nil {
 				t.remote.startWatch(t, path)
@@ -627,14 +945,16 @@ func (t *projectTree) read(path string) {
 			if path == "." {
 				t.refreshJVMLayout()
 			}
-			var javaPaths []string
-			for _, entry := range dir.Entries {
-				if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".java") {
-					javaPaths = append(javaPaths, filepath.Join(path, entry.Name()))
+			if !t.isExcludedFolderOrInside(path, t.jvmLayout.GetUntracked()) {
+				var javaPaths []string
+				for _, entry := range dir.Entries {
+					if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".java") {
+						javaPaths = append(javaPaths, filepath.Join(path, entry.Name()))
+					}
 				}
-			}
-			if len(javaPaths) > 0 {
-				t.enqueueJavaClassification(javaPaths)
+				if len(javaPaths) > 0 {
+					t.enqueueJavaClassification(javaPaths)
+				}
 			}
 			if selected := t.selected.Get(); selected != "" && !filepath.IsAbs(selected) {
 				t.ref.RevealItem(selected)
@@ -681,29 +1001,46 @@ func (t *projectTree) readGoSDKVersion() {
 	}()
 }
 
-func (t *projectTree) prefetchCompactChild(path string, dir *workspace.Folder) {
-	if !t.w.projectCompactFolders.Get() {
-		return
+func (t *projectTree) compactChildDir(path string, dir *workspace.Folder, layout workspace.JVMProjectLayout) string {
+	if dir == nil {
+		return ""
 	}
-	layout := t.jvmLayout.GetUntracked()
-	if path != "." && layout.IsCompactBoundary(path) {
-		return
+	if path != "." && (layout.IsCompactBoundary(path) || t.root.ExcludedPath(path)) {
+		return ""
 	}
 	var onlyDirectory string
 	visible := 0
 	for _, entry := range dir.Entries {
 		entryPath := filepath.Join(path, entry.Name())
-		if t.root.HiddenPath(entryPath) {
+		if t.root.HiddenInTree(entryPath) {
 			continue
 		}
 		visible++
 		if visible > 1 || !entry.IsDir() {
-			return
+			return ""
 		}
 		onlyDirectory = entryPath
 	}
-	if visible == 1 && onlyDirectory != "" && !layout.IsCompactBoundary(onlyDirectory) && t.dirs[onlyDirectory] == nil {
-		t.read(onlyDirectory)
+	if visible == 1 && onlyDirectory != "" && !layout.IsCompactBoundary(onlyDirectory) && !t.root.ExcludedPath(onlyDirectory) {
+		return onlyDirectory
+	}
+	return ""
+}
+
+func (t *projectTree) compactChildToPrefetch(path string, dir *workspace.Folder, layout workspace.JVMProjectLayout) string {
+	if !t.w.projectCompactFolders.Get() {
+		return ""
+	}
+	child := t.compactChildDir(path, dir, layout)
+	if child == "" || t.dirs[child] != nil {
+		return ""
+	}
+	return child
+}
+
+func (t *projectTree) prefetchCompactChild(path string, dir *workspace.Folder) {
+	if child := t.compactChildToPrefetch(path, dir, t.jvmLayout.GetUntracked()); child != "" {
+		t.readDirsBatch([]string{child})
 	}
 }
 
@@ -728,8 +1065,15 @@ func (w *workbench) setProjectCompactFolders(enabled bool) {
 	w.storeSetting(w.projectCompactFolders.Set(enabled))
 	if tree != nil {
 		if enabled {
+			layout := tree.jvmLayout.GetUntracked()
+			var compactChildren []string
 			for path, dir := range tree.dirs {
-				tree.prefetchCompactChild(path, dir)
+				if child := tree.compactChildToPrefetch(path, dir, layout); child != "" {
+					compactChildren = append(compactChildren, child)
+				}
+			}
+			if len(compactChildren) > 0 {
+				tree.readDirsBatch(compactChildren)
 			}
 		}
 		tree.revision.Update(func(n int) int { return n + 1 })
@@ -848,7 +1192,7 @@ func (t *projectTree) children(path string, open map[string]bool, tr locales.Mes
 	items := make([]base.TreeItem, 0, len(entries))
 	for _, entry := range entries {
 		id := filepath.Join(path, entry.Name())
-		if t.root.HiddenPath(id) {
+		if t.root.HiddenInTree(id) {
 			continue
 		}
 		label := entry.Name()
@@ -864,7 +1208,7 @@ func (t *projectTree) children(path string, open map[string]bool, tr locales.Mes
 				sep = "."
 			}
 			for {
-				if layout.IsCompactBoundary(effectivePath) {
+				if layout.IsCompactBoundary(effectivePath) || t.root.ExcludedPath(effectivePath) {
 					break
 				}
 				current := t.dirs[effectivePath]
@@ -875,7 +1219,7 @@ func (t *projectTree) children(path string, open map[string]bool, tr locales.Mes
 				visible := 0
 				for _, child := range current.Entries {
 					childPath := filepath.Join(effectivePath, child.Name())
-					if t.root.HiddenPath(childPath) {
+					if t.root.HiddenInTree(childPath) {
 						continue
 					}
 					visible++
@@ -885,7 +1229,7 @@ func (t *projectTree) children(path string, open map[string]bool, tr locales.Mes
 					}
 					onlyDirectory = childPath
 				}
-				if visible != 1 || onlyDirectory == "" || layout.IsCompactBoundary(onlyDirectory) {
+				if visible != 1 || onlyDirectory == "" || layout.IsCompactBoundary(onlyDirectory) || t.root.ExcludedPath(onlyDirectory) {
 					break
 				}
 				effectivePath = onlyDirectory
@@ -1171,11 +1515,15 @@ func (t *projectTree) row(cx *core.Scope, r base.TreeRow, gitColors func() proje
 					return icons.ChevronRight
 				}, 12, role(cx, "secondary"))}}
 		}
+		w.fileTypes.Get()
 		layout := t.jvmLayout.Get()
 		t.jvmRev.Get()
 		hasPluginFileIcon := !e.Folder && w.pluginFileIconOverrideSVG(e.ID, cx.Dark()) != nil
 		specialIcon := projectTreeEntrySpecialIcon(e.ID, t.scopeContext.Get().GoModules)
 		jvmIcon, dimJVMIcon := t.projectTreeJVMIcon(e.ID, e.Folder, layout)
+		if jvmIcon == "" && specialIcon == "" && e.Folder && t.isExcludedFolderOrInside(e.ID, layout) {
+			jvmIcon, dimJVMIcon = icons.ExcludeRoot, true
+		}
 		icon := w.pathIcon(cx, "project-entry-icon", svg, 16, true, tint)
 		if !hasPluginFileIcon && jvmIcon != "" {
 			iconStyle := core.Style{Width: core.Pt(16), Height: core.Pt(16), Position: core.Relative, FlexShrink: core.NoShrink}

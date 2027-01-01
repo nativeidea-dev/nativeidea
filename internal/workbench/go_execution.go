@@ -1219,8 +1219,509 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 					Succeeded:   !stopped && err == nil,
 				})
 			}
+			if shouldRefreshProjectTreeAfterExecution(build, config) {
+				w.refreshProjectTreeAfterBuild(tree, config)
+			}
 		})
 	}()
+}
+
+func shouldRefreshProjectTreeAfterExecution(build bool, config goRunConfig) bool {
+	if build {
+		return true
+	}
+	if hasBuildBeforeLaunchTask(config.BeforeLaunch) {
+		return true
+	}
+	switch config.TypeID {
+	case "application":
+		if config.BuildTool == "java-single-file" || strings.HasSuffix(strings.ToLower(strings.TrimSpace(config.ArgumentsText)), ".java") {
+			return false
+		}
+		launch, err := resolveJavaAppLaunch(config)
+		return err == nil && launch.BuildBeforeRun
+	case "spring-boot":
+		execLower := strings.ToLower(strings.TrimSpace(config.Executable))
+		isExplicitMavenGoal := execLower == "mvn" || execLower == "mvnw" || execLower == "./mvnw" || execLower == ".\\mvnw" ||
+			strings.Contains(config.ArgumentsText, "spring-boot:run")
+		if isExplicitMavenGoal {
+			if args, err := parseRunArguments(config.ArgumentsText); err == nil {
+				return mavenArgsRunBuild(args)
+			}
+			return true
+		}
+		launch, err := resolveJavaAppLaunch(config)
+		return err == nil && launch.BuildBeforeRun
+	case "junit":
+		return config.BuildPolicy != "noBuild"
+	case "maven":
+		_, args, _, err := resolveMavenLaunch(config)
+		if err != nil {
+			return false
+		}
+		return mavenArgsRunBuild(args)
+	case "gradle":
+		_, args, _, err := resolveGradleLaunch(config)
+		if err != nil {
+			return false
+		}
+		return gradleArgsRunBuild(args)
+	case "npm", "bun":
+		return npmConfigRunsBuild(config)
+	case "dotnet-project", "dotnet-test", "dotnet-publish":
+		args, err := parseRunArguments(config.ArgumentsText)
+		if err != nil {
+			return false
+		}
+		return !hasRunFlag(args, "--no-build")
+	case "cargo-run", "cargo-test":
+		args, err := parseRunArguments(config.ArgumentsText)
+		if err != nil {
+			return false
+		}
+		if len(args) == 0 {
+			return true
+		}
+		return cargoArgsRunBuild(args)
+	case "zig-run", "zig-test":
+		args, err := parseRunArguments(config.ArgumentsText)
+		if err != nil {
+			return false
+		}
+		if len(args) == 0 {
+			return true
+		}
+		return zigArgsRunBuild(args)
+	case "swift-run", "swift-test":
+		args, err := parseRunArguments(config.ArgumentsText)
+		if err != nil {
+			return false
+		}
+		if len(args) == 0 {
+			return true
+		}
+		return swiftArgsRunBuild(args)
+	case "xcode-build":
+		args, err := parseRunArguments(config.ArgumentsText)
+		if err != nil {
+			return false
+		}
+		if len(args) == 0 {
+			return true
+		}
+		return xcodeArgsRunBuild(args)
+	case "unreal-build":
+		return true
+	case "kotlin", "kotlin-test":
+		args, err := parseRunArguments(config.ArgumentsText)
+		if err != nil {
+			return false
+		}
+		if len(args) == 0 {
+			return true
+		}
+		return gradleArgsRunBuild(args)
+	case "odin-run", "odin-test":
+		args, err := parseRunArguments(config.ArgumentsText)
+		if err != nil {
+			return false
+		}
+		if len(args) == 0 {
+			return true
+		}
+		return odinArgsRunBuild(args)
+	case "shell":
+		exe, args, err := resolveShellLaunch(config)
+		if err != nil {
+			return false
+		}
+		return commandRunsBuild(exe, args)
+	}
+	switch config.BuildTool {
+	case "maven-java", "gradle-java", "java-app", "java-test":
+		return config.BuildPolicy != "noBuild"
+	}
+	if strings.TrimSpace(config.Executable) != "" {
+		if args, err := parseRunArguments(config.ArgumentsText); err == nil {
+			return commandRunsBuild(config.Executable, args)
+		}
+	}
+	return false
+}
+
+func hasBuildBeforeLaunchTask(tasks []runBeforeLaunchTask) bool {
+	for _, task := range tasks {
+		switch task.Kind {
+		case "build", "buildModule", "maven", "gradle":
+			return true
+		}
+	}
+	return false
+}
+
+func hasRunFlag(args []string, flag string) bool {
+	for _, arg := range args {
+		if strings.EqualFold(arg, flag) {
+			return true
+		}
+	}
+	return false
+}
+
+func commandRunsBuild(executable string, args []string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(executable)))
+	switch base {
+	case "mvn", "mvnw", "mvnw.cmd", "mvn.cmd":
+		return mavenArgsRunBuild(args)
+	case "gradle", "gradlew", "gradlew.bat":
+		return gradleArgsRunBuild(args)
+	case "cargo", "cargo.exe":
+		return cargoArgsRunBuild(args)
+	case "zig", "zig.exe":
+		return zigArgsRunBuild(args)
+	case "dotnet", "dotnet.exe":
+		return dotnetArgsRunBuild(args)
+	case "swift", "swift.exe":
+		return swiftArgsRunBuild(args)
+	case "go", "go.exe":
+		return goArgsRunBuild(args)
+	case "npm", "npm.cmd", "pnpm", "pnpm.cmd", "yarn", "yarn.cmd", "bun", "bun.exe":
+		return npmArgsRunBuild(args)
+	case "xcodebuild":
+		return xcodeArgsRunBuild(args)
+	case "odin", "odin.exe":
+		return odinArgsRunBuild(args)
+	case "cmake", "cmake.exe":
+		return cmakeArgsRunBuild(args)
+	}
+	return false
+}
+
+func mavenArgsRunBuild(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		if arg == "" {
+			continue
+		}
+		switch arg {
+		case "-f", "--file", "-pl", "--projects", "-s", "--settings", "-gs", "--global-settings",
+			"-t", "--toolchains", "-P", "--activate-profiles", "-T", "--threads", "-rf", "--resume-from", "-l", "--log-file":
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func gradleArgsRunBuild(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		if arg == "" {
+			continue
+		}
+		switch arg {
+		case "-p", "--project-dir", "-b", "--build-file", "-c", "--settings-file", "-g", "--gradle-user-home",
+			"-I", "--init-script", "-x", "--exclude-task", "--console", "--warning-mode", "--max-workers", "--priority":
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		task := strings.ToLower(arg)
+		if idx := strings.LastIndexByte(task, ':'); idx >= 0 {
+			task = task[idx+1:]
+		}
+		switch task {
+		case "tasks", "projects", "properties", "dependencies", "dependencyinsight", "help", "components", "model", "outgoingvariants":
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func cargoArgsRunBuild(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		if arg == "" {
+			continue
+		}
+		if strings.HasPrefix(arg, "+") {
+			continue
+		}
+		switch arg {
+		case "-C", "--color", "--config", "-Z":
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch strings.ToLower(arg) {
+		case "build", "b", "check", "c", "run", "r", "test", "t", "bench", "doc",
+			"clean", "install", "package", "publish", "clippy", "rustc", "rustdoc", "fix", "nextest":
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func dotnetArgsRunBuild(args []string) bool {
+	if hasRunFlag(args, "--no-build") {
+		return false
+	}
+	for _, raw := range args {
+		arg := strings.TrimSpace(raw)
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch strings.ToLower(arg) {
+		case "build", "run", "test", "publish", "pack", "clean", "restore", "msbuild":
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func goArgsRunBuild(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch strings.ToLower(arg) {
+		case "build", "install", "generate":
+			return true
+		case "mod":
+			for j := i + 1; j < len(args); j++ {
+				sub := strings.TrimSpace(args[j])
+				if sub == "" || strings.HasPrefix(sub, "-") {
+					continue
+				}
+				return strings.EqualFold(sub, "vendor") || strings.EqualFold(sub, "tidy")
+			}
+			return false
+		}
+		return false
+	}
+	return false
+}
+
+func zigArgsRunBuild(args []string) bool {
+	for _, raw := range args {
+		arg := strings.TrimSpace(raw)
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch strings.ToLower(arg) {
+		case "build", "build-exe", "build-lib", "build-obj", "test", "run", "cc", "c++", "translate-c":
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func swiftArgsRunBuild(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch strings.ToLower(arg) {
+		case "build", "run", "test":
+			return true
+		case "package":
+			for j := i + 1; j < len(args); j++ {
+				sub := strings.TrimSpace(args[j])
+				if sub == "" || strings.HasPrefix(sub, "-") {
+					continue
+				}
+				switch strings.ToLower(sub) {
+				case "clean", "resolve", "update", "reset", "generate-xcodeproj":
+					return true
+				}
+				return false
+			}
+			return false
+		}
+		return false
+	}
+	return false
+}
+
+func odinArgsRunBuild(args []string) bool {
+	for _, raw := range args {
+		arg := strings.TrimSpace(raw)
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch strings.ToLower(arg) {
+		case "build", "run", "test", "check":
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func xcodeArgsRunBuild(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	infoOnly := false
+	for _, raw := range args {
+		arg := strings.ToLower(strings.TrimSpace(raw))
+		switch arg {
+		case "-version", "-showsdks", "-list", "-help", "-h", "-usage":
+			infoOnly = true
+		case "build", "test", "clean", "archive", "install", "analyze", "build-for-testing":
+			return true
+		}
+	}
+	return !infoOnly
+}
+
+func cmakeArgsRunBuild(args []string) bool {
+	for _, raw := range args {
+		arg := strings.ToLower(strings.TrimSpace(raw))
+		if arg == "--build" || arg == "--install" || arg == "-b" || strings.HasPrefix(arg, "-b") {
+			return true
+		}
+	}
+	return false
+}
+
+func isBuildScriptName(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return false
+	}
+	return name == "build" || strings.HasPrefix(name, "build:") || strings.HasPrefix(name, "build-") ||
+		strings.HasSuffix(name, ":build") || strings.HasSuffix(name, "-build") ||
+		name == "compile" || name == "bundle" || name == "dist" ||
+		name == "generate" || name == "codegen" || name == "clean"
+}
+
+func npmConfigRunsBuild(config goRunConfig) bool {
+	p := hydrateRunConfigParams(config)
+	cmd := strings.ToLower(strings.TrimSpace(p["command"]))
+	script := strings.ToLower(strings.TrimSpace(p["script"]))
+	switch cmd {
+	case "", "run", "run-script":
+		if script != "" {
+			return isBuildScriptName(script)
+		}
+	case "build", "install", "i", "ci", "pack", "compile":
+		return true
+	default:
+		return false
+	}
+	if args, err := parseRunArguments(config.ArgumentsText); err == nil {
+		return npmArgsRunBuild(args)
+	}
+	return false
+}
+
+func npmArgsRunBuild(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch strings.ToLower(arg) {
+		case "run", "run-script":
+			for j := i + 1; j < len(args); j++ {
+				script := strings.TrimSpace(args[j])
+				if script == "" || strings.HasPrefix(script, "-") {
+					continue
+				}
+				return isBuildScriptName(script)
+			}
+			return false
+		case "build", "install", "i", "ci", "pack", "compile":
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// refreshProjectTreeAfterBuild re-reads only the project root, the build target's
+// module/working directory chain, and currently expanded directories in a single
+// batched readDirsBatch pass so newly generated build output folders (e.g.
+// target/, build/, out/) appear immediately without triggering a full-project
+// Git/TODO/index rescan storm or per-directory revision churn.
+func (w *workbench) refreshProjectTreeAfterBuild(tree *projectTree, config goRunConfig) {
+	if tree == nil || w.disposed || w.cx.Disposed() || w.project.Get() != tree || w.closing.Get() {
+		return
+	}
+	seen := make(map[string]bool)
+	var dirs []string
+	addDir := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		if filepath.IsAbs(raw) {
+			rel, err := filepath.Rel(tree.root.Path, filepath.Clean(raw))
+			if err != nil {
+				return
+			}
+			raw = rel
+		}
+		clean := filepath.Clean(filepath.FromSlash(raw))
+		if clean == "." {
+			if !seen["."] {
+				seen["."] = true
+				dirs = append(dirs, ".")
+			}
+			return
+		}
+		if !filepath.IsLocal(clean) {
+			return
+		}
+		for cur := clean; cur != "." && cur != ""; cur = filepath.Dir(cur) {
+			if !seen[cur] {
+				seen[cur] = true
+				dirs = append(dirs, cur)
+			}
+		}
+		if !seen["."] {
+			seen["."] = true
+			dirs = append(dirs, ".")
+		}
+	}
+
+	addDir(".")
+	addDir(config.ModuleDir)
+	addDir(config.WorkingDirectory)
+	addDir(config.Task.Directory)
+	for _, expanded := range tree.expanded.Get() {
+		if isVirtualProjectTreeID(expanded) || expanded == externalLibrariesRootID || expanded == scratchRootID || strings.HasPrefix(expanded, externalJarPrefix) || filepath.IsAbs(expanded) {
+			continue
+		}
+		clean := filepath.Clean(expanded)
+		if (clean == "." || filepath.IsLocal(clean)) && !seen[clean] {
+			seen[clean] = true
+			dirs = append(dirs, clean)
+		}
+	}
+	tree.readDirsBatch(dirs)
 }
 
 var (

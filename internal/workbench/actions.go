@@ -179,7 +179,7 @@ func (w *workbench) registerActions() actionCatalog {
 		}},
 		{id: fileEncodingsSettingsPage, label: locales.Messages.SettingsFileEncodings, menu: file, run: func() { w.showSettingsPage(fileEncodingsSettingsPage) }},
 		{id: nativeToASCIIActionID, label: locales.Messages.SettingsNativeToASCII, menu: locales.Messages.EditorSettings, run: w.toggleNativeToASCII},
-		{id: refreshProjectID, label: locales.Messages.ReloadAllFromDisk, menu: file, reason: projectRequired,
+		{id: refreshProjectID, label: locales.Messages.ReloadAllFromDisk, menu: file, shortcut: "mod+alt+y", reason: projectRequired,
 			run: func() { w.syncProject(w.project.Get()) }},
 		{id: "document.save", label: locales.Messages.Save, menu: file, reason: hasChanges, run: w.saveActive},
 		{id: "file.save", label: locales.Messages.SaveAll, menu: file, shortcut: "mod+s", reason: func(tr locales.Messages) string {

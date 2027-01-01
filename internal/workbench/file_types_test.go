@@ -72,9 +72,9 @@ func TestIgnoredFileTypes(t *testing.T) {
 	const tree = "id:folder-entries >> "
 	app.WaitFor(tree+"text:ignored.hidden", uiWait)
 	app.WaitFor(tree+"text:output", uiWait)
-	if app.Exists(tree + "text:node_modules") {
-		t.Fatal("the release's default exclude pattern was missing")
-	}
+	// ExcludePatterns directories remain visible in the Project Tree with excluded styling
+	// while still being excluded from Find in Files and project-wide scans.
+	app.WaitFor(tree+"text:node_modules", uiWait)
 	settings := openSettingsPage(t, app, "File Types")
 	settings.Press("role:tab Ignored Files and Folders")
 	settings.Type("id:settings.filetype.ignored.input", "*.hidden")
@@ -84,7 +84,7 @@ func TestIgnoredFileTypes(t *testing.T) {
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
 	app.WaitForGone(tree+"text:ignored.hidden", uiWait)
-	app.WaitForGone(tree+"text:output", uiWait)
+	app.WaitFor(tree+"text:output", uiWait)
 	app.Key("mod+shift+f")
 	app.WaitFor(projectFindQuery, uiWait)
 	app.Type(projectFindQuery, "parity needle")

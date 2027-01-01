@@ -268,3 +268,47 @@ func readTestResponse(t *testing.T, reader *bufio.Reader, id uint64) testRPCResp
 	}
 	return response
 }
+
+func TestRemoteListAndReadMissingReturnNotExistErrorCode(t *testing.T) {
+	projectRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectRoot, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var input bytes.Buffer
+	requests := []rpcRequest{
+		projectRequest(1, "open_project", map[string]string{"path": projectRoot}),
+		projectRequest(2, "list_directory", map[string]string{"path": "target"}),
+		projectRequest(3, "read_file", map[string]string{"path": "target/missing.txt"}),
+		projectRequest(4, "list_directory", map[string]string{"path": "main.go"}),
+		projectRequest(5, "list_directory", map[string]string{"path": "../escape"}),
+		projectRequest(6, "shutdown", struct{}{}),
+	}
+	for _, request := range requests {
+		if err := WriteFrame(&input, request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var output bytes.Buffer
+	if err := Serve(&input, &output); err != nil {
+		t.Fatalf("serve remote requests: %v", err)
+	}
+	reader := bufio.NewReader(&output)
+	if response := readTestResponse(t, reader, 1); response.Error != nil {
+		t.Fatalf("open_project error: %#v", response.Error)
+	}
+	if response := readTestResponse(t, reader, 2); response.Error == nil || response.Error.Code != ErrorCodeNotExist {
+		t.Fatalf("missing list_directory response = %#v, want code %d", response.Error, ErrorCodeNotExist)
+	}
+	if response := readTestResponse(t, reader, 3); response.Error == nil || response.Error.Code != ErrorCodeNotExist {
+		t.Fatalf("missing read_file response = %#v, want code %d", response.Error, ErrorCodeNotExist)
+	}
+	if response := readTestResponse(t, reader, 4); response.Error == nil || response.Error.Code == ErrorCodeNotExist {
+		t.Fatalf("non-directory list_directory response = %#v, want non-NotExist error code", response.Error)
+	}
+	if response := readTestResponse(t, reader, 5); response.Error == nil || response.Error.Code == ErrorCodeNotExist {
+		t.Fatalf("escaping path list_directory response = %#v, want non-NotExist error code", response.Error)
+	}
+	if response := readTestResponse(t, reader, 6); response.Error != nil {
+		t.Fatalf("shutdown error: %#v", response.Error)
+	}
+}

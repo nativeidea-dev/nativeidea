@@ -183,10 +183,17 @@ func (t *projectTree) enqueueJavaClassification(relPaths []string) {
 	if t.jvmPending == nil {
 		t.jvmPending = make(map[string]bool)
 	}
+	var layout workspace.JVMProjectLayout
+	if t.jvmLayout != nil {
+		layout = t.jvmLayout.GetUntracked()
+	}
 	enqueued := false
 	for _, raw := range relPaths {
 		key := t.projectRelPath(raw)
 		if key == "" || !strings.EqualFold(filepath.Ext(key), ".java") {
+			continue
+		}
+		if t.isExcludedFolderOrInside(key, layout) {
 			continue
 		}
 		if entry, ok := t.jvmFiles[key]; ok && entry.loaded {
@@ -308,6 +315,9 @@ func (t *projectTree) projectTreeJavaDisplayName(relPath, fileName string, layou
 	if _, inSrc := layout.IsInJVMSourceOrTestRoot(rel); !inSrc {
 		return fileName
 	}
+	if t.isExcludedFolderOrInside(rel, layout) {
+		return fileName
+	}
 	entry, ok := t.jvmFiles[rel]
 	if !ok || !entry.loaded {
 		t.enqueueJavaClassification([]string{rel})
@@ -364,7 +374,7 @@ func (t *projectTree) projectTreeJVMIcon(id string, folder bool, layout workspac
 		case "javadoc":
 			return icons.JavadocFolder, false
 		}
-		if containing == workspace.FolderRoleExcluded {
+		if containing == workspace.FolderRoleExcluded || t.isExcludedFolderOrInside(rel, layout) {
 			return icons.ExcludeRoot, true
 		}
 		if layout.IsJVMPackageFolder(rel) {
@@ -388,6 +398,9 @@ func (t *projectTree) projectTreeJVMIcon(id string, folder bool, layout workspac
 	}
 	srcRole, inSrc := layout.IsInJVMSourceOrTestRoot(rel)
 	if !inSrc {
+		return "", false
+	}
+	if t.isExcludedFolderOrInside(rel, layout) {
 		return "", false
 	}
 	entry, ok := t.jvmFiles[rel]
@@ -506,7 +519,30 @@ func (t *projectTree) isSubmoduleFolder(id string, layout workspace.JVMProjectLa
 	return ok
 }
 
+func mavenOverriddenDefaultTargets(layout workspace.JVMProjectLayout) []string {
+	if len(layout.MavenOutputDirs) == 0 {
+		return nil
+	}
+	var targets []string
+	for modRel, configuredOut := range layout.MavenOutputDirs {
+		if layout.Modules[modRel] != "maven" {
+			continue
+		}
+		defaultTarget := "target"
+		if modRel != "" {
+			defaultTarget = modRel + "/target"
+		}
+		if configuredOut != defaultTarget {
+			targets = append(targets, defaultTarget)
+		}
+	}
+	return targets
+}
+
 func (t *projectTree) isExcludedFolderOrInside(id string, layout workspace.JVMProjectLayout) bool {
+	if strings.HasPrefix(id, "\x00") || filepath.IsAbs(id) || id == "." {
+		return false
+	}
 	rel := cleanTreeRelPath(id)
 	if rel == "" {
 		return false
@@ -515,5 +551,15 @@ func (t *projectTree) isExcludedFolderOrInside(id string, layout workspace.JVMPr
 		return false
 	}
 	_, role := layout.ContainingRootRole(rel)
-	return role == workspace.FolderRoleExcluded
+	if role == workspace.FolderRoleExcluded {
+		return true
+	}
+	if t.root == nil {
+		return false
+	}
+	exempt := mavenOverriddenDefaultTargets(layout)
+	if len(exempt) == 0 {
+		return t.root.ExcludedPath(rel)
+	}
+	return t.root.ExcludedPathExcludingDefaultTargets(rel, exempt)
 }
