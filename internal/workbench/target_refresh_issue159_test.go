@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1780,4 +1781,77 @@ func TestRemoteSingleDeletedFileDuringReadFilePreservesSiblingAndRoot(t *testing
 		}
 		return true
 	})
+}
+
+// Round-4 P1: scheduleParentRefresh running on a background goroutine concurrently
+// with Scope.Dispose() writing w.disposed must be data-race-free under -race.
+func TestRemoteStaleParentRefreshDuringWindowDispose(t *testing.T) {
+	cacheRoot := t.TempDir()
+	service := &remoteProjectServiceFixture{
+		entries: map[string][]remoteserver.DirectoryEntry{
+			".": {{Name: "pom.xml", Path: "pom.xml"}},
+		},
+		files: map[string][]byte{
+			"pom.xml": []byte("<project/>\n"),
+		},
+	}
+	session := &remoteProjectSession{
+		server:     service,
+		cacheRoot:  cacheRoot,
+		remotePath: "/srv/remote/app",
+		baselines:  make(map[string]string),
+		watches:    make(map[string]context.CancelFunc),
+		protected:  make(map[string]bool),
+		ports:      make(map[int]remotePortHandle),
+		trusted:    true,
+		trustKnown: true,
+	}
+	if err := session.materialize(context.Background(), nil); err != nil {
+		t.Fatalf("materialize remote cache: %v", err)
+	}
+
+	start := make(chan struct{})
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+
+	t.Run("window", func(t *testing.T) {
+		var w *workbench
+		app := startWelcomeFixture(t, func(value *workbench) {
+			w = value
+			openTrustedFixture(t, w, cacheRoot)
+		})
+		app.WaitFor("id:folder-entries >> text:pom.xml", uiWait)
+
+		app.Post(func() {
+			session.attach(w.project.Get())
+		})
+		app.WaitUntil(uiWait, func() bool {
+			var attached bool
+			readOnUI(app, func() bool {
+				attached = w.project.Get().remote == session
+				return true
+			})
+			return attached
+		})
+
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				for !stop.Load() {
+					session.scheduleParentRefresh(".")
+				}
+			}()
+		}
+		// Release background goroutines right before subtest cleanup calls Scope.Dispose().
+		close(start)
+		time.Sleep(5 * time.Millisecond)
+	})
+
+	// Also exercise scheduleParentRefresh after disposal completed.
+	session.scheduleParentRefresh(".")
+	stop.Store(true)
+	wg.Wait()
+	session.close()
 }

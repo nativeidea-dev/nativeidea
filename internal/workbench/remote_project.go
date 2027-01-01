@@ -747,7 +747,7 @@ func (s *remoteProjectSession) scheduleParentRefresh(dirKey string) {
 	tree := s.tree
 	closed := s.closed
 	s.mu.Unlock()
-	if closed || tree == nil || tree.w == nil || tree.w.disposed || tree.w.cx.Disposed() || tree.ctx.Err() != nil {
+	if closed || tree == nil || tree.w == nil || tree.w.disposedAtomic.Load() || tree.w.cx.Disposed() || tree.ctx.Err() != nil {
 		return
 	}
 	target := filepath.FromSlash(dirKey)
